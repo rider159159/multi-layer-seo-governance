@@ -1,35 +1,35 @@
 # Multi-Layer Technical SEO Governance (Agent Skill)
 
-**English** | [繁體中文](./README.zh-TW.md)
+**English** | [繁體中文](./README.zh-TW.md) | [简体中文](./README.zh-CN.md) | [日本語](./README.ja.md) | [한국어](./README.ko.md) | [Español](./README.es.md) | [Français](./README.fr.md)
 
-> A Technical SEO Agent Skill for **large, multi-team, multi-layer SSR websites** (CDN/Gateway/Nginx + SSR + Backend API + CMS). Works with Claude Code, Codex, Cursor, Windsurf, Antigravity, and other `SKILL.md`-compatible coding agents.
+> A Technical SEO Agent Skill for **large, multi-team, multi-layer SSR websites** (CDN/Gateway/Nginx + Backend API + SSR Frontend + CMS/Data). Tested with Claude Code and designed for other tools that support the `SKILL.md` format.
 
 ---
 
 ## Why This Skill Exists
 
-Most public SEO skills focus on foundational checklists (title lengths, meta tags, copywriting basics) that modern coding agents already know.
+Most public SEO skills focus on foundational checklists (title lengths, meta tags, basic copywriting) that modern coding agents already know.
 
-In large, fast-moving organizations with layered infrastructure and multiple teams, **real-world architectural complexity naturally causes SEO signals to drift or collide over time**. Common failure points include:
+In large, fast-moving organizations with layered infrastructure and multiple teams, **real-world architectural complexity naturally causes SEO signals to drift or collide over time**:
 
-1. **Multi-layer URL & redirect drift:** When CDNs, gateways/Nginx, SSR middleware, SPA links, and XML sitemaps evolve across different teams, small changes easily introduce multi-hop chains, `302` vs `301` mismatches, or canonical URLs that redirect elsewhere.
-2. **Legacy coexistence & routing seams:** During gradual migrations (Strangler-Fig) or micro-frontend splits, missing route prefixes send new pages to legacy 404s, broad regex prefixes shadow static assets like sitemaps, or edge and app layers duplicate redirects.
-3. **Cross-team trade-offs getting silently reverted:** Search-engine recommendations frequently interact with product/SEO specs and security/infra rules (Referer policies, bot protection, WAF rate limits). Without explicit decision locks, well-meaning "fixes" repeatedly undo agreed trade-offs.
-4. **High-impact crawlability, caching & release regressions:** Faceted filter explosions, staging/prod `noindex` or `X-Robots-Tag` leaks, bulk-to-homepage redirects turning into soft-404s, Geo-IP auto-redirects trapping crawlers, wrong status codes during upstream outages (`404`/`200` instead of `503`), and SSR TTFB spikes throttling crawl rate often hurt organic traffic far more than meta tweaks.
-5. **Misassigned audits & browser blind spots:** External audits often attribute edge, backend, or CMS-data issues to frontend teams—while inspecting SEO in browser DevTools shows hydrated client DOM instead of raw HTTP status codes, headers, redirect chains, and initial SSR HTML.
+1. **Multi-layer URL & redirect drift:** When CDNs, gateways/Nginx, SSR middleware, SPA links, and XML sitemaps evolve across different teams, small changes easily introduce multi-hop chains, temporary `302`/`307` redirects instead of `301`/`308`, redirects landing on non-canonical URLs, or conflicting HTML vs. HTTP `Link` canonicals.
+2. **Legacy coexistence & routing seams:** During gradual migrations (Strangler-Fig) or micro-frontend splits, missing route prefixes route new pages to legacy 404s, broad regex prefixes shadow static assets like sitemaps, or edge and app layers stack duplicate redirects without a sunset plan.
+3. **Cross-team trade-offs silently reverted:** Search-engine guidance often interacts with product/SEO specs and security/infra rules (Referer policies, bot protection, WAF rate limits). Without formal decision locks and a supersede workflow, well-meaning "fixes" repeatedly bounce back and forth.
+4. **High-impact status, caching & crawl-rate regressions:** Blanket-mapping all backend `4xx` responses (including `401`/`403`/`408`/`429`) to `404`, leaking `noindex`/`none` or `X-Robots-Tag` in releases, caching error pages at the CDN, letting edge rate limits return `429` to verified bots, or exposing unbounded user-input search URLs to crawlers can hurt organic traffic far more than meta tweaks.
+5. **Misassigned audits & browser blind spots:** External audits often assign `edge`, `be`, or `data` issues to `fe` teams—while inspecting SEO in browser DevTools shows hydrated client DOM instead of raw HTTP status codes, headers (`Link`, `X-Robots-Tag`, `Retry-After`), redirect chains, and initial SSR HTML.
 
-This skill encodes **layer ownership governance, pre-change blast-radius checks, large-site SEO regression guardrails, cross-team conflict locks, external audit triage gates, and a safe zero-dependency verification script**.
+This skill encodes **4-layer ownership governance, pre-change blast-radius checks, cross-team conflict locks, external audit triage gates, and a tested zero-dependency verification script**.
 
 ---
 
 ## Core Governance Modules
 
-1. **4-Layer Ownership First (`edge` / `be` / `fe` / `cms`):** Map which layer and repository owns each SEO signal before editing; produce cross-team handoffs instead of patching the wrong layer.
-2. **URL, Canonical, Redirect & Migration Integrity:** Verify live index format before changing URL shape, enforce the byte-for-byte `canonical -> 200 -> self-canonical` invariant, avoid bulk-to-homepage soft-404s, and check all linked surfaces (canonical, edge/app redirects, SPA links, client storage, backend URLs, sitemaps, gateway prefixes).
-3. **Crawlability, Rendering, Caching & Crawl Budget:** Guard against combinatorial faceted-filter URLs, `robots.txt` vs `noindex` contradictions, accidentally blocking JS/CSS assets needed for rendering, JS-only navigation/pagination without `<a href>`, CDN caching of errors or unvaried responses, and Geo-IP / `hreflang` pitfalls.
-4. **Release Safety, Status Discipline & Crawl-Rate Protection:** Guard `X-Robots-Tag` and staging/prod `noindex` boundaries, distinguish missing entities (`404`/`410`) from upstream outages (`503` + `Retry-After`, no SSR retry storms), and monitor SSR TTFB and core rendering signals (e.g., no `loading="lazy"` on LCP hero images).
-5. **Cross-Team Conflict Lock & Structured Data / Snippet Safety:** Never silently revert documented product or infra trade-offs; harden inline JSON-LD (`\u003c` escaping, omit null/invalid/future fields), prevent related-item thumbnail hijacking (`max-image-preview:none`), scope `data-nosnippet` carefully, and guard CMS placeholders.
-6. **Crawler-Perspective Verification & 4-Gate Audit Triage:** Stratified sampling (data-rich + data-sparse + invalid ID), raw HTTP/SSR verification, verified file/line citations (`unlocated` over guessing), and clear separation of template defects vs data-coverage ratios (`M/N`).
+1. **Unified 4-Layer Taxonomy (`edge` / `be` / `fe` / `data`):** Map which layer owns each signal before editing; write cross-team handoffs by default, and allow temporary cross-layer workarounds only with a documented ticket and removal condition.
+2. **URL, Canonical, Redirect & Migration Integrity:** Verify live index reality first, enforce a single canonical source per page (`canonical -> 200 -> self-canonical`, verbatim-consistent after URL normalization), ensure permanent redirects (`301`/`308`) land directly on canonical in one hop, and sync all 9 coupled surfaces (canonicals, redirects, SPA links, `localStorage`, backend URLs, sitemaps, gateway prefixes, `robots.txt`, and analytics/E2E URLs).
+3. **Cross-Layer Crawlability, Caching & Rate-Limit Hazards:** Guard `robots.txt` (`edge`) vs. `noindex` (`fe`) contradictions, blocked JS/CSS rendering assets, WAF soft-200 challenges, bot `429` throttling, CDN error caching / `Vary`, and user-input query pages returning `200` + self-canonical.
+4. **Release Safety & Status Discipline:** Separate confirmed missing/invalid requests (`400`/`404`/`410` → `404`/`410` with clean `noindex` empty state) from upstream timeouts, rate limits, auth/WAF errors, and `5xx` (`408`/`429`/`401`/`403`/`5xx` → short-term `503` + `Retry-After`).
+5. **Decision Locks, Supersede Workflow & Provenance:** Never silently undo locked cross-team trade-offs; follow a formal supersede workflow when specs legitimately change, and document requester + basis in every SEO commit/PR.
+6. **External Audit Triage & 4-Gate Verification:** Check unmerged branches/MRs first, use stratified sampling (data-rich + data-sparse + invalid ID), verify raw HTTP/SSR responses, pin code citations to `file:line @ commit` (`unlocated` over guessing), and separate template defects from data-coverage ratios (`M/N`).
 
 ---
 
@@ -37,15 +37,21 @@ This skill encodes **layer ownership governance, pre-change blast-radius checks,
 
 ```text
 multi-layer-seo-governance/
-├── SKILL.md                               # Core governance protocol (loaded by agents)
-├── README.md                              # English documentation (this file)
-├── README.zh-TW.md                        # Traditional Chinese documentation
+├── SKILL.md                               # Core cross-layer governance protocol
+├── README.md                              # English (this file)
+├── README.zh-TW.md                        # 繁體中文
+├── README.zh-CN.md                        # 简体中文
+├── README.ja.md                           # 日本語
+├── README.ko.md                           # 한국어
+├── README.es.md                           # Español
+├── README.fr.md                           # Français
 ├── LICENSE                                # MIT License
 ├── references/
-│   ├── ownership-map.template.md          # 5-minute template for 4-layer ownership & decision locks
-│   └── audit-triage.md                    # 4-stage workflow for external SEO audits & cross-team tickets
+│   ├── ownership-map.template.md          # 4-layer ownership, decision locks & temporary patches template
+│   └── audit-triage.md                    # 4-stage external SEO audit triage & attribution workflow
 └── scripts/
-    └── check-seo-url.mjs                  # Zero-dependency Node.js 18+ HTTP/SSR SEO verifier
+    ├── check-seo-url.mjs                  # Zero-dependency Node.js 18+ HTTP/SSR SEO verifier
+    └── check-seo-url.test.mjs             # Built-in node:test regression suite (20 test cases)
 ```
 
 ---
@@ -56,41 +62,44 @@ multi-layer-seo-governance/
 
 - **Claude Code (project-level):** `.claude/skills/multi-layer-seo-governance/`
 - **Claude Code (user-level):** `~/.claude/skills/multi-layer-seo-governance/`
-- **Cursor / Codex / Windsurf / Antigravity:** place in the tool's skills directory (all read `SKILL.md` frontmatter).
+- **Other `SKILL.md`-compatible tools:** place in the tool's configured skills directory.
+
+> If your repository already has a project-specific SEO skill, it takes precedence—this skill fills cross-layer governance gaps without overriding local conventions.
 
 ### 2. Instantiate your project's ownership map
 
-Copy `references/ownership-map.template.md` into your repo (e.g., `.claude/skills/seo/ownership-map.md` or `docs/seo-ownership.md`) and fill in layer owners, locked cross-team decisions, and staging verification settings.
+Copy `references/ownership-map.template.md` into your repo (e.g., `.claude/skills/seo/ownership-map.md` or `docs/seo-ownership.md`) and fill in layer owners, locked decisions, temporary patches, and staging verification settings.
 
 ### 3. Verify changes from the crawler's perspective
 
 ```bash
-# Against local dev server (default: http://localhost:3000)
-node scripts/check-seo-url.mjs '/search?category=electronics&page=1' '/products/12345/'
+# Local dev server (append @404 or @503 to validate non-200 responses)
+node scripts/check-seo-url.mjs '/products/12345/' '/products/missing@404' '/search?bad=1@503'
 
-# Against an explicitly allowlisted staging host
+# Staging host requiring bypass header + production canonical-origin check
 BASE_URL=https://staging.example.com \
-ALLOWED_HOSTS=staging.example.com \
-BYPASS_HEADER_NAME=x-crawl-test-bypass \
+ALLOWED_HOSTS='staging.example.com!bypass' \
+DENY_HOSTS='www.example.com' \
+CANONICAL_ORIGIN='https://www.example.com' \
+BYPASS_HEADER_NAME='x-crawl-test-bypass' \
 BYPASS_HEADER_VALUE="$BYPASS_KEY" \
+EXPECT_INDEXABLE=1 \
 node scripts/check-seo-url.mjs '/products/12345/'
+
+# Run the built-in regression test suite
+node --test scripts/check-seo-url.test.mjs
 ```
 
 What `check-seo-url.mjs` verifies automatically (zero dependencies, Node.js 18+):
-- Redirect hop count (flags `> 1` hop) and warns on non-`301` hops
-- Final HTTP status (`200`), response TTFB (`ms`), and `X-Robots-Tag` HTTP header
-- `<title>`, `meta robots`, `H1` count, `hreflang` count, and inline `application/ld+json` parse validity
-- Byte-for-byte `canonical` match; if non-self, fetches the canonical URL to confirm it returns `200` and self-canonicalizes (catches canonical↔redirect loops)
-- `rel="next"` self-loop detection
-- Built-in safety: refuses unallowlisted non-local hosts by default, paces non-local requests, and aborts on honeypot/challenge pages
+- Redirect hops, permanent (`301`/`308`) vs. temporary (`302`/`303`/`307`), redirect-loop protection, and ensuring redirects land directly on canonical
+- Final HTTP status, TTFB (`ms`), and per-request timeout (`AbortSignal.timeout`)
+- Non-200 assertions via `@404` / `@503` (4xx homepage `og:url` & `Organization`/`WebSite` JSON-LD leak detection; 503 `Retry-After` presence)
+- Duplicate `<link rel="canonical">`, HTML vs. HTTP `Link` header canonical conflicts, `CANONICAL_ORIGIN` leak checks, canonical↔redirect loops, and secondary `rel="next"` self-loops (Google no longer uses `rel="next"`, kept for other crawlers)
+- Indexability across `<meta name="robots">`, `<meta name="googlebot">`, and HTTP `X-Robots-Tag` (both `noindex` and `none`; upgradeable to failure with `EXPECT_INDEXABLE=1`)
+- `<title>`, duplicate meta description, `H1` count (ignoring comments and `<template>`), and JSON-LD syntax + `"null"`/`"undefined"`/`"Invalid Date"`/future `dateModified` warnings
+- Safety guardrails: localhost-only by default, mandatory bypass headers via `!bypass` or `REQUIRE_BYPASS_HOSTS`, `DENY_HOSTS` production lock (single-URL manual override only via `ALLOW_PRODUCTION_SINGLE_URL=1`), non-local pacing, and immediate batch abort on `HONEYPOT_MARKER`, WAF challenge headers, or unexpected non-local `403`/`429`
 
 ---
-
-## Design Philosophy
-
-- **Governance invariants over basic checklists:** Keeps `SKILL.md` focused and progressively discloses the triage manual and ownership template when needed.
-- **Respect cross-team constraints:** Treats product specs, architecture boundaries, and security rules as first-class constraints alongside search guidelines.
-- **Evidence before tickets:** Uses raw HTTP responses and verified source lines as the shared source of truth across teams.
 
 ## License
 
