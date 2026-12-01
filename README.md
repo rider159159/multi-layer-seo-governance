@@ -51,7 +51,7 @@ multi-layer-seo-governance/
 │   └── audit-triage.md                    # 4-stage external SEO audit triage & attribution workflow
 └── scripts/
     ├── check-seo-url.mjs                  # Zero-dependency Node.js 18+ HTTP/SSR SEO verifier
-    └── check-seo-url.test.mjs             # Built-in node:test regression suite (20 test cases)
+    └── check-seo-url.test.mjs             # Built-in node:test regression suite (24 test cases)
 ```
 
 ---
@@ -73,8 +73,8 @@ Copy `references/ownership-map.template.md` into your repo (e.g., `.claude/skill
 ### 3. Verify changes from the crawler's perspective
 
 ```bash
-# Local dev server (append @404 or @503 to validate non-200 responses)
-node scripts/check-seo-url.mjs '/products/12345/' '/products/missing@404' '/search?bad=1@503'
+# Local dev server (use --expect 404 / --expect 503 before non-200 URLs)
+node scripts/check-seo-url.mjs '/products/12345/' --expect 404 '/products/missing' --expect 503 '/search?bad=1'
 
 # Staging host requiring bypass header + production canonical-origin check
 BASE_URL=https://staging.example.com \
@@ -93,11 +93,11 @@ node --test scripts/check-seo-url.test.mjs
 What `check-seo-url.mjs` verifies automatically (zero dependencies, Node.js 18+):
 - Redirect hops, permanent (`301`/`308`) vs. temporary (`302`/`303`/`307`), redirect-loop protection, and ensuring redirects land directly on canonical
 - Final HTTP status, TTFB (`ms`), and per-request timeout (`AbortSignal.timeout`)
-- Non-200 assertions via `@404` / `@503` (4xx homepage `og:url` & `Organization`/`WebSite` JSON-LD leak detection; 503 `Retry-After` presence)
-- Duplicate `<link rel="canonical">`, HTML vs. HTTP `Link` header canonical conflicts, `CANONICAL_ORIGIN` leak checks, canonical↔redirect loops, and secondary `rel="next"` self-loops (Google no longer uses `rel="next"`, kept for other crawlers)
-- Indexability across `<meta name="robots">`, `<meta name="googlebot">`, and HTTP `X-Robots-Tag` (both `noindex` and `none`; upgradeable to failure with `EXPECT_INDEXABLE=1`)
-- `<title>`, duplicate meta description, `H1` count (ignoring comments and `<template>`), and JSON-LD syntax + `"null"`/`"undefined"`/`"Invalid Date"`/future `dateModified` warnings
-- Safety guardrails: localhost-only by default, mandatory bypass headers via `!bypass` or `REQUIRE_BYPASS_HOSTS`, `DENY_HOSTS` production lock (single-URL manual override only via `ALLOW_PRODUCTION_SINGLE_URL=1`), non-local pacing, and immediate batch abort on `HONEYPOT_MARKER`, WAF challenge headers, or unexpected non-local `403`/`429`
+- Non-200 assertions via `--expect 404` / `--expect 503` (4xx homepage `og:url` & `Organization`/`WebSite` JSON-LD leak detection; 503 `Retry-After` presence)
+- `<head>`-scoped `<link rel="canonical">` & `<title>` (ignoring inline SVG `<title>` or stray canonicals in `<body>`), HTML vs. HTTP `Link` header canonical conflicts, `CANONICAL_ORIGIN` leak checks (strict on canonical/`og:url`; environment-origin leak check on JSON-LD `url`), canonical↔redirect loops, and secondary `rel="next"` self-loops (Google no longer uses `rel="next"`, kept for other crawlers)
+- Exact robots directive parsing across `<meta name="robots">`, `<meta name="googlebot">`, and HTTP `X-Robots-Tag` (catches `noindex` and `none` without false-flagging `max-image-preview:none`; upgradeable to failure with `EXPECT_INDEXABLE=1`)
+- Duplicate meta description, `H1` count (ignoring comments and `<template>`), and JSON-LD syntax + `"null"`/`"undefined"`/`"Invalid Date"`/future `dateModified` warnings
+- Safety guardrails: localhost-only by default, mandatory bypass headers sent **only** to `!bypass`/`REQUIRE_BYPASS_HOSTS` (never `DENY_HOSTS`), `DENY_HOSTS` production lock (single-URL manual override only via `ALLOW_PRODUCTION_SINGLE_URL=1`), refusal of spoofed `Googlebot`/`Bingbot` User-Agents on non-local hosts, non-local pacing, and immediate batch abort on `HONEYPOT_MARKER`, WAF challenge headers, or unexpected non-local `403`/`429`
 
 ---
 

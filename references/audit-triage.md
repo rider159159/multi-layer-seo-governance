@@ -16,7 +16,7 @@ Ask the user for scope before fetching any pages:
 
 **Never take "crawl the whole site" literally** on large sites (10k–10M+ URLs). Explicitly confirm that you are switching to stratified sampling and state the exact sample size `N`.
 
-**Sampling rule:** For each detail page type, include at least **one data-rich entity**, **one data-sparse entity** (missing image/logo, description, or optional fields), and **one invalid/expired ID** (verify with `@404` / `@410` in the checker). Fallback defects, soft-404s, and thumbnail hijacking rarely appear on flagship pages alone.
+**Sampling rule:** For each detail page type, include at least **one data-rich entity**, **one data-sparse entity** (missing image/logo, description, or optional fields), and **one invalid/expired ID** (verify with `--expect 404` / `--expect 410` in the checker). Fallback defects, soft-404s, and thumbnail hijacking rarely appear on flagship pages alone.
 
 ## Stage 2 — Capture Crawler-Perspective HTTP & Raw HTML
 
@@ -24,11 +24,11 @@ Ask the user for scope before fetching any pages:
 
 1. Run `scripts/check-seo-url.mjs` first (with `CANONICAL_ORIGIN`, `DENY_HOSTS`, and `ALLOWED_HOSTS` configured from the ownership map) to capture:
    - Redirect hop count, `301`/`308` vs. temporary redirects, and whether redirects land directly on canonical
-   - Final status (including `@404`/`@503` checks for `noindex`, homepage metadata leakage, and `Retry-After`), TTFB (`ms`), and `X-Robots-Tag` / `Link` headers
-   - Duplicate canonicals/titles, `CANONICAL_ORIGIN` leaks, `robots`/`googlebot` (`noindex` & `none`), `H1` count, JSON-LD syntax + `"null"`/`"undefined"`/`"Invalid Date"` warnings, and secondary `rel="next"` loops
+   - Final status (including `--expect 404`/`--expect 503` checks for `noindex`, homepage metadata leakage, and `Retry-After`), TTFB (`ms`), and `X-Robots-Tag` / `Link` headers
+   - Duplicate `<head>` canonicals/titles, `CANONICAL_ORIGIN` leaks, exact `robots`/`googlebot` directive parsing (`noindex` & `none`, without false-flagging `max-image-preview:none`), `H1` count, JSON-LD syntax + `"null"`/`"undefined"`/`"Invalid Date"` warnings, and secondary `rel="next"` loops
 2. When inspecting deeper signals (SSR vs. CSR diffs, `robots.txt` asset rules, `<a href>` vs. JS-only nav, CDN `Vary`, CMS placeholder leaks):
    - Fetch from **localhost** or an **allowlisted staging host** using the required bypass header and request pacing (`>= 1.5–2s` between requests).
-   - **Never run automated loops against production**, and **never spoof a `Googlebot` User-Agent against production** (WAFs verify reverse DNS and will return `403` / block the office IP). If a single manual production check is explicitly required, run one URL only with `ALLOW_PRODUCTION_SINGLE_URL=1` and a normal browser UA.
+   - **Never run automated loops against production**, and **never spoof a `Googlebot`/`Bingbot` User-Agent against non-local hosts** (common WAFs verify reverse DNS and may return `403` or block the office IP; `check-seo-url.mjs` enforces this automatically). If a single manual production check is explicitly required, run one URL only with `ALLOW_PRODUCTION_SINGLE_URL=1` and a normal browser UA (bypass headers are never sent to `DENY_HOSTS`).
    - Store captured raw HTML/headers in a scratch directory outside the repo.
 
 ## Stage 3 — Check Existing Work, Trace to Code & Assign 4-Layer Attribution

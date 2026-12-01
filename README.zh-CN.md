@@ -2,6 +2,8 @@
 
 [English](./README.md) | [繁體中文](./README.zh-TW.md) | **简体中文** | [日本語](./README.ja.md) | [한국어](./README.ko.md) | [Español](./README.es.md) | [Français](./README.fr.md)
 
+> 说明：本项目文档以英文版 [README.md](./README.md) 为准，翻译版本可能偶有滞后。
+
 > 一套面向**大型、多团队、多层架构（CDN / Gateway / Nginx + 后端 API + SSR 前端 + CMS 数据层）**网站的 Technical SEO Agent Skill。已在 Claude Code 实测验证，也适用于其他支持 `SKILL.md` 格式的 AI 开发工具。
 
 ---
@@ -56,7 +58,7 @@ multi-layer-seo-governance/
 │   └── audit-triage.md                    # 外部 SEO 审计 4 阶段排查与归属流程
 └── scripts/
     ├── check-seo-url.mjs                  # 零依赖 Node.js 18+ 爬虫视角校验脚本
-    └── check-seo-url.test.mjs             # 内置 node:test 回归测试（20 个用例）
+    └── check-seo-url.test.mjs             # 内置 node:test 回归测试（24 个用例）
 ```
 
 ---
@@ -76,8 +78,8 @@ multi-layer-seo-governance/
 ### 3. 从爬虫视角运行校验
 
 ```bash
-# 本地开发服务（支持 @404 / @503 校验非 200 页面）
-node scripts/check-seo-url.mjs '/products/12345/' '/products/missing@404' '/search?bad=1@503'
+# 本地开发服务（在非 200 URL 前加 --expect 404 / --expect 503）
+node scripts/check-seo-url.mjs '/products/12345/' --expect 404 '/products/missing' --expect 503 '/search?bad=1'
 
 # 校验需要 bypass header 的 staging 环境，并检查正式域名 canonical 与可索引性
 BASE_URL=https://staging.example.com \
@@ -96,11 +98,11 @@ node --test scripts/check-seo-url.test.mjs
 `check-seo-url.mjs`（零外部依赖，Node.js 18+）自动检查：
 - 重定向跳数、永久（`301`/`308`）与临时（`302`/`303`/`307`）区分、重定向环保护，以及落点是否直接为 canonical
 - 最终 HTTP 状态码、TTFB（ms）与单次请求超时保护（`AbortSignal.timeout`）
-- `@404` / `@503` 预期状态校验（4xx 检查首页 `og:url` 与 `Organization`/`WebSite` JSON-LD 泄漏；503 检查 `Retry-After`）
-- 重复 `<link rel="canonical">`、HTML 与 HTTP `Link` header 冲突、`CANONICAL_ORIGIN` 泄漏、canonical ↔ 重定向互指，以及次要信号 `rel="next"` 自指检查（注：Google 已不再使用 `rel="next"`，保留供其他引擎参考）
-- 跨层索引信号：同时汇总 `<meta name="robots">`、`<meta name="googlebot">` 与 HTTP `X-Robots-Tag`（识别 `noindex` 与 `none`，开启 `EXPECT_INDEXABLE=1` 直接判失败）
-- `<title>`、重复 meta description、排除注释与 `<template>` 后的 `H1` 数量、JSON-LD 语法与 `"null"`/`"undefined"`/`"Invalid Date"`/未来 `dateModified` 警告
-- 安全护栏：默认仅允许 localhost、`!bypass` / `REQUIRE_BYPASS_HOSTS` 强制检查 bypass header、`DENY_HOSTS` 锁定生产域名（仅允许 `ALLOW_PRODUCTION_SINGLE_URL=1` 单 URL 人工核查）、非本地限速，以及命中 `HONEYPOT_MARKER`、WAF challenge 头或非预期非本地 `403`/`429` 时立即整批中止
+- `--expect 404` / `--expect 503` 预期状态校验（4xx 检查首页 `og:url` 与 `Organization`/`WebSite` JSON-LD 泄漏；503 检查 `Retry-After`）
+- 仅校验 `<head>` 中的 `<link rel="canonical">` 与 `<title>`（不误算 `<body>` 中的 inline SVG `<title>` 或多余 canonical）、HTML 与 HTTP `Link` header 冲突、`CANONICAL_ORIGIN` 校验（canonical/`og:url` 严格匹配，JSON-LD `url` 仅检出测试/本地环境域名泄漏）、canonical ↔ 重定向互指，以及次要信号 `rel="next"` 自指检查（注：Google 已不再使用 `rel="next"`，保留供其他引擎参考）
+- 跨层索引信号精确切分：同时汇总 `<meta name="robots">`、`<meta name="googlebot">` 与 HTTP `X-Robots-Tag`（识别 `noindex` 与 `none`，不会误判 `max-image-preview:none`；开启 `EXPECT_INDEXABLE=1` 直接判失败）
+- 重复 meta description、排除注释与 `<template>` 后的 `H1` 数量、JSON-LD 语法与 `"null"`/`"undefined"`/`"Invalid Date"`/未来 `dateModified` 警告
+- 安全护栏：默认仅允许 localhost、bypass header **仅发送**给标记 `!bypass`/`REQUIRE_BYPASS_HOSTS` 的主机（绝不发往 `DENY_HOSTS`）、`DENY_HOSTS` 锁定生产域名（仅允许 `ALLOW_PRODUCTION_SINGLE_URL=1` 单 URL 人工核查）、非本地拒绝伪造 `Googlebot`/`Bingbot` UA、非本地限速，以及命中 `HONEYPOT_MARKER`、WAF challenge 头或非预期非本地 `403`/`429` 时立即整批中止
 
 ---
 

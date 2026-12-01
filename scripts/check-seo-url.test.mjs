@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 /**
  * Zero-dependency regression test suite for scripts/check-seo-url.mjs (Node.js 18+).
+ * Covers both localhost behavior and simulated remote behavior via TREAT_LOOPBACK_AS_REMOTE=1
+ * (works identically on Linux and macOS without binding 127.0.0.2).
  *
  * Run:
  *   node --test scripts/check-seo-url.test.mjs
@@ -18,8 +20,12 @@ const page = (head, body = '<h1>Title</h1>') =>
 
 let server;
 let baseUrl;
+let lastSeenHeaders = {};
+let requestedPaths = [];
 
 function runChecker(args, extraEnv = {}) {
+  requestedPaths = [];
+  lastSeenHeaders = {};
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [scriptPath, ...args], {
       env: {
@@ -46,6 +52,8 @@ before(async () => {
     const port = server.address().port;
     const origin = `http://127.0.0.1:${port}`;
     const url = req.url;
+    requestedPaths.push(url);
+    lastSeenHeaders = { ...req.headers };
 
     if (url === '/hang') {
       // Intentionally never responds to test timeout handling
@@ -61,9 +69,73 @@ before(async () => {
           '<!-- <h1>commented</h1> --><template><h1>templated</h1></template><h1>Real</h1>',
         ),
       ],
+      '/ok?ref=user@200': [
+        200,
+        {},
+        page(`<link rel="canonical" href="https://www.example.com/ok?ref=user@200">`),
+      ],
       '/ok': [301, { location: '/ok/' }, ''],
       '/perm308': [308, { location: '/ok/' }, ''],
       '/temp302': [302, { location: '/ok/' }, ''],
+      '/log-headers': [200, {}, page('<link rel="canonical" href="https://www.example.com/log-headers">')],
+      '/forbidden': [403, {}, 'blocked'],
+      '/ratelimited': [429, {}, 'slow down'],
+      '/waf-challenge': [200, { 'cf-mitigated': 'challenge' }, page('')],
+      '/img-preview': [
+        200,
+        {},
+        page(
+          '<meta name="robots" content="max-image-preview:none"><link rel="canonical" href="https://www.example.com/img-preview">',
+        ),
+      ],
+      '/img-preview-header': [
+        200,
+        { 'x-robots-tag': 'max-image-preview:none' },
+        page('<link rel="canonical" href="https://www.example.com/img-preview-header">'),
+      ],
+      '/x-robots-googlebot-noindex': [
+        200,
+        { 'x-robots-tag': 'max-image-preview:none, googlebot: noindex' },
+        page('<link rel="canonical" href="https://www.example.com/x-robots-googlebot-noindex">'),
+      ],
+      '/x-robots-googlebot-img': [
+        200,
+        { 'x-robots-tag': 'googlebot: max-image-preview:none' },
+        page('<link rel="canonical" href="https://www.example.com/x-robots-googlebot-img">'),
+      ],
+      '/gone-img-only': [404, {}, page('<meta name="robots" content="max-image-preview:none">')],
+      '/svg-title': [
+        200,
+        {},
+        page(
+          '<link rel="canonical" href="https://www.example.com/svg-title">',
+          '<h1>Real</h1><svg role="img"><title>Close</title><path d=""/></svg>',
+        ),
+      ],
+      '/body-canonical': [
+        200,
+        {},
+        page('', '<h1>Body Canonical</h1><link rel="canonical" href="https://www.example.com/body-canonical">'),
+      ],
+      '/omitted-head': [
+        200,
+        {},
+        '<!doctype html><title>Omitted Head</title><link rel="canonical" href="https://www.example.com/omitted-head"><body><h1>Hi</h1><svg><title>Icon</title></svg></body>',
+      ],
+      '/ld-cdn-logo': [
+        200,
+        {},
+        page(
+          '<link rel="canonical" href="https://www.example.com/ld-cdn-logo"><script type="application/ld+json">{"@type":"Product","url":"https://www.example.com/ld-cdn-logo","brand":{"@type":"Organization","url":"https://www.partner-brand.com/","logo":{"@type":"ImageObject","url":"https://img.example-cdn.com/logo.png"}}}</script>',
+        ),
+      ],
+      '/ld-env-leak': [
+        200,
+        {},
+        page(
+          `<link rel="canonical" href="https://www.example.com/ld-env-leak"><script type="application/ld+json">{"@type":"Product","url":"https://staging.example.com/ld-env-leak","sameAs":"https://www.partner-brand.com/","offers":{"url":"${origin}/offer"}}</script>`,
+        ),
+      ],
       '/two-canonicals': [
         200,
         {},
@@ -169,7 +241,7 @@ after(async () => {
   await new Promise((resolve) => server.close(resolve));
 });
 
-describe('check-seo-url.mjs safety guardrails', () => {
+describe('check-seo-url.mjs safety guardrails (offline + simulated remote)', () => {
   it('refuses unallowlisted non-local host', async () => {
     const r = await runChecker(['https://staging.example.com/']);
     assert.equal(r.code, 2);
@@ -202,16 +274,83 @@ describe('check-seo-url.mjs safety guardrails', () => {
     assert.match(r.stderr, /Refusing denied\/production host/);
   });
 
-  it('aborts batch immediately on HONEYPOT_MARKER', async () => {
-    const r = await runChecker(['/honeypot', '/ok/'], {
-      HONEYPOT_MARKER: '__TRAP_MARKER__',
+  it('does NOT send bypass header to DENY_HOSTS single-URL mode or non-!bypass ALLOWED_HOSTS, and DOES send to !bypass host', async () => {
+    const denySingle = await runChecker(['/log-headers'], {
+      TREAT_LOOPBACK_AS_REMOTE: '1',
+      DENY_HOSTS: '127.0.0.1',
+      ALLOW_PRODUCTION_SINGLE_URL: '1',
+      BYPASS_HEADER_NAME: 'x-crawl-test-bypass',
+      BYPASS_HEADER_VALUE: 'TEST_BYPASS_TOKEN',
+    });
+    assert.equal(denySingle.code, 0, denySingle.output);
+    assert.equal(lastSeenHeaders['x-crawl-test-bypass'], undefined);
+
+    const plainAllowed = await runChecker(['/log-headers'], {
+      TREAT_LOOPBACK_AS_REMOTE: '1',
+      ALLOWED_HOSTS: '127.0.0.1',
+      BYPASS_HEADER_NAME: 'x-crawl-test-bypass',
+      BYPASS_HEADER_VALUE: 'TEST_BYPASS_TOKEN',
+    });
+    assert.equal(plainAllowed.code, 0, plainAllowed.output);
+    assert.equal(lastSeenHeaders['x-crawl-test-bypass'], undefined);
+
+    const bypassHost = await runChecker(['/log-headers'], {
+      TREAT_LOOPBACK_AS_REMOTE: '1',
+      ALLOWED_HOSTS: '127.0.0.1!bypass',
+      BYPASS_HEADER_NAME: 'x-crawl-test-bypass',
+      BYPASS_HEADER_VALUE: 'TEST_BYPASS_TOKEN',
+    });
+    assert.equal(bypassHost.code, 0, bypassHost.output);
+    assert.equal(lastSeenHeaders['x-crawl-test-bypass'], 'TEST_BYPASS_TOKEN');
+  });
+
+  it('refuses spoofed Googlebot/Bingbot User-Agent on non-local hosts', async () => {
+    const r = await runChecker(['/log-headers'], {
+      TREAT_LOOPBACK_AS_REMOTE: '1',
+      DENY_HOSTS: '127.0.0.1',
+      ALLOW_PRODUCTION_SINGLE_URL: '1',
+      USER_AGENT: 'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)',
     });
     assert.equal(r.code, 2);
-    assert.match(r.stderr, /Detected honeypot marker/);
+    assert.match(r.stderr, /Refusing spoofed crawler User-Agent/);
+    assert.deepEqual(requestedPaths, []);
+  });
+
+  it('aborts batch immediately on remote 403, 429, WAF challenge header, and HONEYPOT_MARKER', async () => {
+    const r403 = await runChecker(['/forbidden', '/ok/'], {
+      TREAT_LOOPBACK_AS_REMOTE: '1',
+      ALLOWED_HOSTS: '127.0.0.1',
+    });
+    assert.equal(r403.code, 2);
+    assert.match(r403.stderr, /Received HTTP 403/);
+    assert.deepEqual(requestedPaths, ['/forbidden']);
+
+    const r429 = await runChecker(['/ratelimited', '/ok/'], {
+      TREAT_LOOPBACK_AS_REMOTE: '1',
+      ALLOWED_HOSTS: '127.0.0.1',
+    });
+    assert.equal(r429.code, 2);
+    assert.match(r429.stderr, /Received HTTP 429/);
+    assert.deepEqual(requestedPaths, ['/ratelimited']);
+
+    const rChallenge = await runChecker(['/waf-challenge', '/ok/'], {
+      TREAT_LOOPBACK_AS_REMOTE: '1',
+      ALLOWED_HOSTS: '127.0.0.1',
+    });
+    assert.equal(rChallenge.code, 2);
+    assert.match(rChallenge.stderr, /Detected WAF\/bot challenge header/);
+    assert.deepEqual(requestedPaths, ['/waf-challenge']);
+
+    const rTrap = await runChecker(['/honeypot', '/ok/'], {
+      HONEYPOT_MARKER: '__TRAP_MARKER__',
+    });
+    assert.equal(rTrap.code, 2);
+    assert.match(rTrap.stderr, /Detected honeypot marker/);
+    assert.deepEqual(requestedPaths, ['/honeypot']);
   });
 });
 
-describe('check-seo-url.mjs canonical, redirect & cross-layer checks', () => {
+describe('check-seo-url.mjs canonical, redirect, head-scoping & robots checks', () => {
   it('passes clean 200, 301, and 308 permanent redirects without warnings and ignores commented/template H1', async () => {
     const r = await runChecker(['/ok/', '/ok', '/perm308'], {
       CANONICAL_ORIGIN: 'https://www.example.com',
@@ -221,22 +360,81 @@ describe('check-seo-url.mjs canonical, redirect & cross-layer checks', () => {
     assert.match(r.stdout, /H1: 1/);
   });
 
+  it('preserves literal URLs ending with @200 and validates --expect CLI errors', async () => {
+    const literal = await runChecker(['/ok?ref=user@200'], {
+      CANONICAL_ORIGIN: 'https://www.example.com',
+    });
+    assert.equal(literal.code, 0, literal.output);
+    assert.deepEqual(requestedPaths, ['/ok?ref=user@200']);
+
+    const badExpect = await runChecker(['--expect', 'abc', '/ok/']);
+    assert.equal(badExpect.code, 2);
+    assert.match(badExpect.stderr, /Invalid --expect value/);
+  });
+
+  it('does NOT treat max-image-preview:none as noindex/none, while catching googlebot: noindex', async () => {
+    const okPreview = await runChecker(['/img-preview', '/img-preview-header', '/x-robots-googlebot-img'], {
+      EXPECT_INDEXABLE: '1',
+    });
+    assert.equal(okPreview.code, 0, okPreview.output);
+    assert.doesNotMatch(okPreview.stdout, /index-blocking directive/);
+
+    const blocked = await runChecker(['/x-robots-googlebot-noindex'], {
+      EXPECT_INDEXABLE: '1',
+    });
+    assert.equal(blocked.code, 1);
+    assert.match(blocked.stdout, /\[NG\] index-blocking directive/);
+
+    const goneImgOnly = await runChecker(['--expect', '404', '/gone-img-only']);
+    assert.equal(goneImgOnly.code, 0);
+    assert.match(goneImgOnly.stdout, /\[WARN\] 4xx page has no noindex\/none directive/);
+    assert.doesNotMatch(goneImgOnly.stdout, /4xx indexability guard present/);
+  });
+
+  it('scopes <title> and <link rel="canonical"> to <head> (ignoring inline SVG <title> and body canonical) and handles omitted <head>', async () => {
+    const svg = await runChecker(['/svg-title'], { CANONICAL_ORIGIN: 'https://www.example.com' });
+    assert.equal(svg.code, 0, svg.output);
+    assert.match(svg.stdout, /\[OK\] title: Page Title/);
+
+    const bodyCanon = await runChecker(['/body-canonical']);
+    assert.equal(bodyCanon.code, 0, bodyCanon.output);
+    assert.match(bodyCanon.stdout, /canonical: \(none\)/);
+
+    const omittedHead = await runChecker(['/omitted-head'], { CANONICAL_ORIGIN: 'https://www.example.com' });
+    assert.equal(omittedHead.code, 0, omittedHead.output);
+    assert.match(omittedHead.stdout, /\[OK\] title: Omitted Head/);
+  });
+
+  it('allows legitimate external URLs in JSON-LD while flagging staging/loopback origin leaks', async () => {
+    const externalOk = await runChecker(['/ld-cdn-logo'], {
+      CANONICAL_ORIGIN: 'https://www.example.com',
+    });
+    assert.equal(externalOk.code, 0, externalOk.output);
+    assert.doesNotMatch(externalOk.stdout, /\[NG\]/);
+
+    const envLeak = await runChecker(['/ld-env-leak'], {
+      CANONICAL_ORIGIN: 'https://www.example.com',
+      ALLOWED_HOSTS: 'staging.example.com',
+    });
+    assert.equal(envLeak.code, 1);
+    assert.match(envLeak.stdout, /\[NG\] JSON-LD block#1\.url leaks non-production origin "https:\/\/staging\.example\.com"/);
+    assert.match(envLeak.stdout, /\[NG\] JSON-LD block#1\.offers\.url leaks non-production origin "http:\/\/127\.0\.0\.1:/);
+  });
+
   it('warns on temporary 302 redirect', async () => {
     const r = await runChecker(['/temp302']);
     assert.equal(r.code, 0);
     assert.match(r.stdout, /\[WARN\] redirect chain contains temporary status \(302\)/);
   });
 
-  it('flags duplicate HTML canonicals as NG', async () => {
-    const r = await runChecker(['/two-canonicals']);
-    assert.equal(r.code, 1);
-    assert.match(r.stdout, /\[NG\] duplicate HTML <link rel="canonical"> tags \(2\)/);
-  });
+  it('flags duplicate HTML canonicals and conflicting HTML vs HTTP Link header canonical', async () => {
+    const dup = await runChecker(['/two-canonicals']);
+    assert.equal(dup.code, 1);
+    assert.match(dup.stdout, /\[NG\] duplicate HTML <link rel="canonical"> tags \(2\)/);
 
-  it('flags conflicting HTML vs HTTP Link header canonical as NG', async () => {
-    const r = await runChecker(['/link-header']);
-    assert.equal(r.code, 1);
-    assert.match(r.stdout, /\[NG\] conflicting canonicals/);
+    const linkHdr = await runChecker(['/link-header']);
+    assert.equal(linkHdr.code, 1);
+    assert.match(linkHdr.stdout, /\[NG\] conflicting canonicals/);
   });
 
   it('warns on meta robots=none, googlebot=noindex, and X-Robots-Tag=none, and upgrades to NG with EXPECT_INDEXABLE=1', async () => {
@@ -249,7 +447,7 @@ describe('check-seo-url.mjs canonical, redirect & cross-layer checks', () => {
     assert.match(strictRun.stdout, /\[NG\] index-blocking directive/);
   });
 
-  it('flags staging origin leak when CANONICAL_ORIGIN is set', async () => {
+  it('flags staging origin leak in canonical when CANONICAL_ORIGIN is set', async () => {
     const r = await runChecker(['/staging-origin'], {
       CANONICAL_ORIGIN: 'https://www.example.com',
     });
@@ -267,13 +465,11 @@ describe('check-seo-url.mjs canonical, redirect & cross-layer checks', () => {
     assert.match(dataRel.stdout, /canonical matches final URL verbatim/);
   });
 
-  it('flags redirect landing on a non-canonical URL as NG', async () => {
-    const r = await runChecker(['/redirect-to-noncanonical']);
-    assert.equal(r.code, 1);
-    assert.match(r.stdout, /\[NG\] redirect landed on non-canonical URL/);
-  });
+  it('flags redirect landing on non-canonical, canonical<->redirect loops, and MAX_HOPS loops', async () => {
+    const nonCanon = await runChecker(['/redirect-to-noncanonical']);
+    assert.equal(nonCanon.code, 1);
+    assert.match(nonCanon.stdout, /\[NG\] redirect landed on non-canonical URL/);
 
-  it('catches canonical<->redirect loop and redirect max-hops loop', async () => {
     const canonicalLoop = await runChecker(['/canonical-loop?sort=asc']);
     assert.equal(canonicalLoop.code, 1);
     assert.match(canonicalLoop.stdout, /\[NG\] canonical target returns 302/);
@@ -292,24 +488,24 @@ describe('check-seo-url.mjs canonical, redirect & cross-layer checks', () => {
 });
 
 describe('check-seo-url.mjs non-200 expectations, JSON-LD, body size & timeout', () => {
-  it('validates @404 pages: flags homepage og:url & Organization leakage, passes clean 404', async () => {
-    const leaky = await runChecker(['/gone-leak@404']);
+  it('validates --expect 404 pages: flags homepage og:url & Organization leakage, passes clean 404', async () => {
+    const leaky = await runChecker(['--expect', '404', '/gone-leak']);
     assert.equal(leaky.code, 1);
     assert.match(leaky.stdout, /\[OK\] final HTTP status: 404/);
     assert.match(leaky.stdout, /\[NG\] 4xx page leaks homepage og:url/);
     assert.match(leaky.stdout, /\[NG\] 4xx page leaks homepage JSON-LD/);
 
-    const clean = await runChecker(['/gone-clean@404']);
+    const clean = await runChecker(['--expect=404', '/gone-clean']);
     assert.equal(clean.code, 0, clean.output);
     assert.match(clean.stdout, /\[OK\] 4xx indexability guard present/);
   });
 
-  it('validates @503 pages: flags missing Retry-After, passes when Retry-After present', async () => {
-    const missing = await runChecker(['/outage-no-retry@503']);
+  it('validates --expect 503 pages: flags missing Retry-After, passes when Retry-After present', async () => {
+    const missing = await runChecker(['--expect', '503', '/outage-no-retry']);
     assert.equal(missing.code, 1);
     assert.match(missing.stdout, /\[NG\] 503 Retry-After header: \(missing\)/);
 
-    const ok = await runChecker(['/outage-with-retry@503']);
+    const ok = await runChecker(['--expect', '503', '/outage-with-retry']);
     assert.equal(ok.code, 0, ok.output);
     assert.match(ok.stdout, /\[OK\] 503 Retry-After header: 120/);
   });

@@ -43,7 +43,7 @@ Keep updated during refactors. Always verify exact paths, line numbers, and comm
 
 ## 4. Locked Cross-Team Decisions (Supersede Formally—Do Not Silently Revert)
 
-When a locked decision must change, confirm with the existing owner, add/update the row with the new owner/date/reason, and reference the superseded entry.
+When a locked decision must change, share the previous rationale with the requester **and** confirm with the existing owner, then update the row with the new owner/date/reason referencing the superseded entry.
 
 | Topic | Locked Behavior | Owner, Basis & Date | Supersedes | Code / ADR Reference |
 | --- | --- | --- | --- | --- |

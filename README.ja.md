@@ -2,6 +2,8 @@
 
 [English](./README.md) | [繁體中文](./README.zh-TW.md) | [简体中文](./README.zh-CN.md) | **日本語** | [한국어](./README.ko.md) | [Español](./README.es.md) | [Français](./README.fr.md)
 
+> 注記：本プロジェクトの正本は英語版 [README.md](./README.md) です。翻訳は最新の変更に遅れる場合があります。
+
 > **大規模・複数チーム・マルチレイヤー構成（CDN / Gateway / Nginx + バックエンド API + SSR フロントエンド + CMS データ層）**の Web サイト向け Technical SEO Agent Skill です。Claude Code で動作検証済みで、`SKILL.md` 形式に対応する他の AI 開発ツールでも利用できます。
 
 ---
@@ -56,7 +58,7 @@ multi-layer-seo-governance/
 │   └── audit-triage.md                    # 外部 SEO 監査 4 段階トリアージ手順
 └── scripts/
     ├── check-seo-url.mjs                  # ゼロ依存 Node.js 18+ クローラー視点検証スクリプト
-    └── check-seo-url.test.mjs             # node:test 回帰テストスイート（20 ケース）
+    └── check-seo-url.test.mjs             # node:test 回帰テストスイート（24 ケース）
 ```
 
 ---
@@ -76,8 +78,8 @@ multi-layer-seo-governance/
 ### 3. クローラー視点で変更を検証
 
 ```bash
-# ローカル開発サーバー（@404 / @503 で非 200 応答も検証可能）
-node scripts/check-seo-url.mjs '/products/12345/' '/products/missing@404' '/search?bad=1@503'
+# ローカル開発サーバー（非 200 URL の前に --expect 404 / --expect 503 を指定）
+node scripts/check-seo-url.mjs '/products/12345/' --expect 404 '/products/missing' --expect 503 '/search?bad=1'
 
 # バイパスヘッダー必須のステージング環境 + 本番 canonical オリジン検証
 BASE_URL=https://staging.example.com \
@@ -96,11 +98,11 @@ node --test scripts/check-seo-url.test.mjs
 `check-seo-url.mjs`（外部依存なし、Node.js 18+）の主な検証項目：
 - リダイレクト回数、恒久（`301`/`308`）vs 一時（`302`/`303`/`307`）、ループ検知、着地先が canonical 自身であることの確認
 - 最終 HTTP ステータス、TTFB（ms）、リクエストタイムアウト制御（`AbortSignal.timeout`）
-- `@404` / `@503` 期待ステータス検証（4xx でのトップページ `og:url`・`Organization`/`WebSite` JSON-LD 漏洩チェック、503 での `Retry-After` 確認）
-- 重複 `<link rel="canonical">`、HTML と HTTP `Link` ヘッダーの canonical 衝突、`CANONICAL_ORIGIN` 漏洩、canonical ↔ リダイレクトループ、補助シグナルとしての `rel="next"` 自己ループ（注：Google は `rel="next"` を非使用、他検索エンジン向け）
-- `<meta name="robots">`・`<meta name="googlebot">`・HTTP `X-Robots-Tag` の横断チェック（`noindex` と `none` を検知、`EXPECT_INDEXABLE=1` でエラー化）
-- `<title>`、重複 meta description、コメント・`<template>` 除外後の `H1` 数、JSON-LD 構文および `"null"`/`"undefined"`/`"Invalid Date"`／未来の `dateModified` 警告
-- 安全ガードレール：デフォルトは localhost のみ許可、`!bypass` / `REQUIRE_BYPASS_HOSTS` によるバイパスヘッダー強制、`DENY_HOSTS` による本番スキャン防止（`ALLOW_PRODUCTION_SINGLE_URL=1` で 1 URL 手動確認のみ許可）、非ローカル間隔制御、`HONEYPOT_MARKER`・WAF チャレンジヘッダー・想定外の非ローカル `403`/`429` での即時中断
+- `--expect 404` / `--expect 503` 期待ステータス検証（4xx でのトップページ `og:url`・`Organization`/`WebSite` JSON-LD 漏洩チェック、503 での `Retry-After` 確認）
+- `<head>` 内に限定した `<link rel="canonical">` と `<title>` 検証（`<body>` 内のインライン SVG `<title>` や誤配置 canonical を除外）、HTML と HTTP `Link` ヘッダーの canonical 衝突、`CANONICAL_ORIGIN` 検証（canonical・`og:url` は厳格一致、JSON-LD `url` は検証／ローカル環境オリジン漏洩のみ検出）、canonical ↔ リダイレクトループ、補助シグナルとしての `rel="next"` 自己ループ（注：Google は `rel="next"` を非使用、他検索エンジン向け）
+- `<meta name="robots">`・`<meta name="googlebot">`・HTTP `X-Robots-Tag` の厳密なディレクティブ解析（`max-image-preview:none` を誤検知せず `noindex`・`none` を検出、`EXPECT_INDEXABLE=1` でエラー化）
+- 重複 meta description、コメント・`<template>` 除外後の `H1` 数、JSON-LD 構文および `"null"`/`"undefined"`/`"Invalid Date"`／未来の `dateModified` 警告
+- 安全ガードレール：デフォルトは localhost のみ許可、バイパスヘッダーは `!bypass`／`REQUIRE_BYPASS_HOSTS` のホストに**のみ**送信（`DENY_HOSTS` には送信しない）、`DENY_HOSTS` による本番スキャン防止（`ALLOW_PRODUCTION_SINGLE_URL=1` で 1 URL 手動確認のみ許可）、非ローカル環境での偽装 `Googlebot`/`Bingbot` UA 拒否、非ローカル間隔制御、`HONEYPOT_MARKER`・WAF チャレンジヘッダー・想定外の非ローカル `403`/`429` での即時中断
 
 ---
 

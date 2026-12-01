@@ -2,6 +2,8 @@
 
 [English](./README.md) | [繁體中文](./README.zh-TW.md) | [简体中文](./README.zh-CN.md) | [日本語](./README.ja.md) | **한국어** | [Español](./README.es.md) | [Français](./README.fr.md)
 
+> 안내: 이 저장소의 기준 문서는 영문 [README.md](./README.md)이며, 번역본은 최신 변경 사항이 다소 늦게 반영될 수 있습니다.
+
 > **대규모·다중 팀·멀티레이어 SSR 웹사이트(CDN / Gateway / Nginx + 백엔드 API + SSR 프론트엔드 + CMS 데이터 계층)**를 위한 Technical SEO Agent Skill입니다. Claude Code에서 검증되었으며, `SKILL.md` 형식을 지원하는 다른 AI 개발 도구에서도 사용할 수 있습니다.
 
 ---
@@ -56,7 +58,7 @@ multi-layer-seo-governance/
 │   └── audit-triage.md                    # 외부 SEO 감사 4단계 트리아지 워크플로
 └── scripts/
     ├── check-seo-url.mjs                  # 무의존성 Node.js 18+ 크롤러 관점 검증 스크립트
-    └── check-seo-url.test.mjs             # 내장 node:test 회귀 테스트 (20개 케이스)
+    └── check-seo-url.test.mjs             # 내장 node:test 회귀 테스트 (24개 케이스)
 ```
 
 ---
@@ -76,8 +78,8 @@ multi-layer-seo-governance/
 ### 3. 크롤러 관점에서 검증 실행
 
 ```bash
-# 로컬 개발 서버 (@404 / @503 접미사로 비-200 응답 검증 가능)
-node scripts/check-seo-url.mjs '/products/12345/' '/products/missing@404' '/search?bad=1@503'
+# 로컬 개발 서버 (비-200 URL 앞에 --expect 404 / --expect 503 지정)
+node scripts/check-seo-url.mjs '/products/12345/' --expect 404 '/products/missing' --expect 503 '/search?bad=1'
 
 # 바이패스 헤더가 필수인 스테이징 환경 + 프로덕션 canonical 오리진 검증
 BASE_URL=https://staging.example.com \
@@ -96,11 +98,11 @@ node --test scripts/check-seo-url.test.mjs
 `check-seo-url.mjs`(외부 의존성 없음, Node.js 18+) 자동 검증 항목:
 - 리다이렉트 홉 수, 영구(`301`/`308`) vs 임시(`302`/`303`/`307`), 루프 보호, 리다이렉트 최종 URL의 canonical 일치 여부
 - 최종 HTTP 상태 코드, TTFB(ms), 요청별 타임아웃(`AbortSignal.timeout`)
-- `@404` / `@503` 기대 상태 검증(4xx 홈페이지 `og:url`·`Organization`/`WebSite` JSON-LD 유출 검사, 503 `Retry-After` 확인)
-- 중복 `<link rel="canonical">`, HTML vs HTTP `Link` 헤더 canonical 충돌, `CANONICAL_ORIGIN` 유출, canonical ↔ 리다이렉트 루프, 보조 시그널 `rel="next"` 자기 참조(참고: Google은 `rel="next"`를 더 이상 사용하지 않으며 타 검색 엔진용으로 유지)
-- `<meta name="robots">`, `<meta name="googlebot">`, HTTP `X-Robots-Tag` 통합 점검(`noindex` 및 `none` 감지, `EXPECT_INDEXABLE=1` 시 오류 처리)
-- `<title>`, 중복 meta description, 주석·`<template>` 제외 `H1` 개수, JSON-LD 구문 및 `"null"`/`"undefined"`/`"Invalid Date"`/미래 `dateModified` 경고
-- 안전 가드레일: 기본 localhost만 허용, `!bypass`/`REQUIRE_BYPASS_HOSTS`로 바이패스 헤더 강제, `DENY_HOSTS` 프로덕션 차단(`ALLOW_PRODUCTION_SINGLE_URL=1`로 단일 URL 수동 확인만 예외), 비로컬 요청 간격 제한, `HONEYPOT_MARKER`·WAF 챌린지 헤더·예기치 않은 비로컬 `403`/`429` 발생 시 즉시 중단
+- `--expect 404` / `--expect 503` 기대 상태 검증(4xx 홈페이지 `og:url`·`Organization`/`WebSite` JSON-LD 유출 검사, 503 `Retry-After` 확인)
+- `<head>` 범위로 한정된 `<link rel="canonical">` 및 `<title>` 검증(`<body>` 내 인라인 SVG `<title>`이나 잘못된 canonical 무시), HTML vs HTTP `Link` 헤더 canonical 충돌, `CANONICAL_ORIGIN` 검증(canonical/`og:url`은 엄격 비교, JSON-LD `url`은 테스트/로컬 환경 오리진 유출만 탐지), canonical ↔ 리다이렉트 루프, 보조 시그널 `rel="next"` 자기 참조(참고: Google은 `rel="next"`를 더 이상 사용하지 않으며 타 검색 엔진용으로 유지)
+- `<meta name="robots">`, `<meta name="googlebot">`, HTTP `X-Robots-Tag`의 정확한 지시어 파싱(`max-image-preview:none` 오탐 없이 `noindex`와 `none` 감지, `EXPECT_INDEXABLE=1` 시 오류 처리)
+- 중복 meta description, 주석·`<template>` 제외 `H1` 개수, JSON-LD 구문 및 `"null"`/`"undefined"`/`"Invalid Date"`/미래 `dateModified` 경고
+- 안전 가드레일: 기본 localhost만 허용, 바이패스 헤더는 `!bypass`/`REQUIRE_BYPASS_HOSTS` 호스트에만 전송(`DENY_HOSTS`에는 절대 미전송), `DENY_HOSTS` 프로덕션 차단(`ALLOW_PRODUCTION_SINGLE_URL=1`로 단일 URL 수동 확인만 예외), 비로컬 환경에서 위조 `Googlebot`/`Bingbot` UA 거부, 비로컬 요청 간격 제한, `HONEYPOT_MARKER`·WAF 챌린지 헤더·예기치 않은 비로컬 `403`/`429` 발생 시 즉시 중단
 
 ---
 

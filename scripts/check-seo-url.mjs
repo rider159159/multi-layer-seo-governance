@@ -2,39 +2,45 @@
 /**
  * Zero-dependency crawler-perspective SEO URL checker (Node.js 18+).
  *
- * Checks per input path/URL (append `@<status>` e.g. `/gone@404` or `/err@503`
- * to validate non-200 pages instead of flagging them as failures):
+ * Checks per input path/URL (prefix with `--expect 404` or `--expect 503`
+ * before a URL to validate non-200 pages without colliding with query strings):
  *   1. Redirect chain: hop count, permanent (301/308) vs temporary (302/303/307),
  *      loop detection, and verifying redirect lands directly on canonical
  *   2. Final HTTP status, TTFB (ms), and timeout handling
- *   3. Cross-layer canonical checks: duplicate HTML canonicals, HTTP `Link`
- *      header canonical conflicts, `CANONICAL_ORIGIN` leak checks, normalized
- *      verbatim self-match (preserving `,` vs `%2C` & query order), and
- *      fetching non-self canonicals to catch canonical<->redirect loops
+ *   3. Cross-layer canonical checks: duplicate `<head>` canonicals, HTTP `Link`
+ *      header canonical conflicts, `CANONICAL_ORIGIN` leak checks (strict on
+ *      canonical/og:url; environment-origin leak check on JSON-LD `url`),
+ *      normalized verbatim self-match (preserving `,` vs `%2C` & query order),
+ *      and fetching non-self canonicals to catch canonical<->redirect loops
  *   4. Indexability signals across layers: `<meta name="robots">`,
- *      `<meta name="googlebot">`, and HTTP `X-Robots-Tag` (both `noindex` & `none`)
+ *      `<meta name="googlebot">`, and HTTP `X-Robots-Tag` (exact directive
+ *      parsing so `max-image-preview:none` is never misread as `none`)
  *   5. 4xx / 503 assertions: 4xx homepage `og:url` & `Organization`/`WebSite`
  *      JSON-LD leakage checks; 503 `Retry-After` header presence
- *   6. `<title>`, duplicate meta description, H1 count (excluding comments &
- *      `<template>`), JSON-LD syntax + `"null"`/`"undefined"`/`"Invalid Date"`
- *      / future `dateModified` checks, and secondary `rel="next"` loop check
+ *   6. `<head>` `<title>` (ignoring inline SVG `<title>` in `<body>`),
+ *      duplicate meta description, H1 count (excluding comments & `<template>`),
+ *      JSON-LD syntax + `"null"`/`"undefined"`/`"Invalid Date"` / future
+ *      `dateModified` warnings, and secondary `rel="next"` loop check
  *
  * Safety guardrails:
- *   - Only allows localhost / 127.0.0.1 / ::1 by default.
+ *   - Only allows localhost / 127.* / ::1 by default.
  *   - Non-local hosts MUST be in `ALLOWED_HOSTS` (suffix `!bypass` or list in
  *     `REQUIRE_BYPASS_HOSTS` to refuse running without bypass headers).
+ *   - Bypass headers are ONLY sent to hosts explicitly in `REQUIRE_BYPASS_HOSTS`
+ *     (or marked `!bypass`) and are NEVER sent to `DENY_HOSTS`.
  *   - `DENY_HOSTS` always refuses listed hosts (even if in `ALLOWED_HOSTS`),
  *     unless `ALLOW_PRODUCTION_SINGLE_URL=1` is set with exactly 1 input URL.
+ *   - Refuses spoofed crawler User-Agents (Googlebot/Bingbot) on non-local hosts.
  *   - Non-local 403/429 (unless expected), WAF challenge headers, or
  *     `HONEYPOT_MARKER` abort the batch immediately (exit 2).
  *
  * Usage:
- *   node scripts/check-seo-url.mjs '/products/123/' '/products/missing@404'
+ *   node scripts/check-seo-url.mjs '/products/123/' --expect 404 '/products/missing' --expect 503 '/search?bad=1'
  *
  * Environment variables:
  *   BASE_URL                     Base origin (default: http://localhost:3000)
- *   ALLOWED_HOSTS                Comma-separated non-local hosts (append `!bypass` to require bypass header)
- *   REQUIRE_BYPASS_HOSTS         Comma-separated hosts that refuse to run without bypass headers
+ *   ALLOWED_HOSTS                Comma-separated non-local hosts (append `!bypass` to require & send bypass header)
+ *   REQUIRE_BYPASS_HOSTS         Comma-separated hosts that require & receive bypass headers
  *   DENY_HOSTS                   Comma-separated hosts always refused (e.g. production domain)
  *   ALLOW_PRODUCTION_SINGLE_URL  Set to `1` to allow exactly 1 URL against a DENY_HOSTS target
  *   CANONICAL_ORIGIN             Expected canonical origin (e.g. https://www.example.com)
@@ -49,15 +55,20 @@
  *   MAX_BODY_WARN_BYTES          Large body warning threshold in bytes (default: 3000000)
  *   HONEYPOT_MARKER              Optional body substring triggering immediate abort
  *   CHALLENGE_HEADER_PATTERN     Optional regex matching response header names/values to abort on
- *   USER_AGENT                   Custom User-Agent header (never spoof Googlebot against prod)
+ *   USER_AGENT                   Custom User-Agent header (crawler UAs refused on non-local hosts)
+ *   TREAT_LOOPBACK_AS_REMOTE     Test-only: set to `1` to exercise non-local guardrails on 127.0.0.1
  */
 
-const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1']);
+const LOCAL_HOSTS = new Set(['localhost', '::1']);
 const PERMANENT_REDIRECTS = new Set([301, 308]);
 const TEMPORARY_REDIRECTS = new Set([302, 303, 307]);
 const DEFAULT_CHALLENGE_HEADERS = ['cf-mitigated', 'x-amzn-waf-action'];
+const PARAMETERIZED_ROBOT_DIRECTIVES = /^(?:max-snippet|max-image-preview|max-video-preview|unavailable_after)$/i;
+const SPOOFED_CRAWLER_UA = /\b(?:googlebot|bingbot)\b/i;
 
 const baseUrl = process.env.BASE_URL || 'http://localhost:3000';
+const treatLoopbackAsRemote = process.env.TREAT_LOOPBACK_AS_REMOTE === '1';
+
 const allowedHosts = new Set();
 const requireBypassHosts = new Set(
   (process.env.REQUIRE_BYPASS_HOSTS || '')
@@ -106,29 +117,76 @@ const userAgent =
   process.env.USER_AGENT ||
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
-const rawInputs = process.argv.slice(2);
-if (rawInputs.length === 0) {
-  console.error('Usage: node scripts/check-seo-url.mjs <path-or-url[@status]> [...]');
+function parseCliArgs(argv) {
+  const specs = [];
+  let pendingExpect;
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--expect') {
+      const codeStr = argv[i + 1];
+      if (!codeStr || !/^\d{3}$/.test(codeStr)) {
+        throw new Error('Invalid --expect value; expected a 3-digit HTTP status code (e.g. --expect 404).');
+      }
+      pendingExpect = Number(codeStr);
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith('--expect=')) {
+      const codeStr = arg.slice('--expect='.length);
+      if (!/^\d{3}$/.test(codeStr)) {
+        throw new Error(`Invalid ${arg}; expected a 3-digit HTTP status code (e.g. --expect=404).`);
+      }
+      pendingExpect = Number(codeStr);
+      continue;
+    }
+    specs.push({ target: arg, expectedStatus: pendingExpect ?? 200 });
+    pendingExpect = undefined;
+  }
+  if (pendingExpect !== undefined) {
+    throw new Error(`--expect ${pendingExpect} must be followed by a path or URL.`);
+  }
+  return specs;
+}
+
+let inputSpecs;
+try {
+  inputSpecs = parseCliArgs(process.argv.slice(2));
+} catch (error) {
+  console.error(`Usage error: ${error.message}`);
   process.exit(2);
 }
 
-function parseInputSpec(raw) {
-  const match = raw.match(/^(.*)@(\d{3})$/);
-  if (match && match[1]) {
-    return { target: match[1], expectedStatus: Number(match[2]) };
-  }
-  return { target: raw, expectedStatus: 200 };
+if (inputSpecs.length === 0) {
+  console.error('Usage: node scripts/check-seo-url.mjs [--expect <status>] <path-or-url> [...]');
+  process.exit(2);
 }
 
-const inputSpecs = rawInputs.map(parseInputSpec);
+function isLoopbackHost(hostname) {
+  const lower = hostname.toLowerCase();
+  return LOCAL_HOSTS.has(lower) || /^127\.\d+\.\d+\.\d+$/.test(lower);
+}
 
 function isLocalHost(hostname) {
-  return LOCAL_HOSTS.has(hostname.toLowerCase());
+  if (treatLoopbackAsRemote) return false;
+  return isLoopbackHost(hostname);
+}
+
+function shouldSendBypassHeader(hostname) {
+  const host = hostname.toLowerCase();
+  if (isLocalHost(host)) return false;
+  if (denyHosts.has(host)) return false;
+  return requireBypassHosts.has(host) && Boolean(bypassHeaderName && bypassHeaderValue);
 }
 
 function assertAllowed(url) {
   const host = url.hostname.toLowerCase();
   if (isLocalHost(host)) return;
+
+  if (SPOOFED_CRAWLER_UA.test(userAgent)) {
+    throw new Error(
+      `Refusing spoofed crawler User-Agent ("${userAgent}") against non-local host "${url.origin}". Common WAFs verify reverse DNS and may block your IP.`,
+    );
+  }
 
   if (denyHosts.has(host)) {
     if (!allowProdSingleUrl || inputSpecs.length !== 1) {
@@ -136,7 +194,10 @@ function assertAllowed(url) {
         `Refusing denied/production host "${url.origin}". Automated scans of denied hosts are blocked (for a single manual check, pass 1 URL with ALLOW_PRODUCTION_SINGLE_URL=1).`,
       );
     }
-  } else if (!allowedHosts.has(host)) {
+    return;
+  }
+
+  if (!allowedHosts.has(host)) {
     throw new Error(
       `Refusing unallowlisted host "${url.origin}". Set ALLOWED_HOSTS="${host}" (or "${host}!bypass") to explicitly allow staging checks.`,
     );
@@ -176,7 +237,7 @@ async function fetchOnce(url, expectedStatus = 200) {
   requestCount += 1;
 
   const headers = { 'user-agent': userAgent };
-  if (!isLocalHost(url.hostname) && bypassHeaderName && bypassHeaderValue) {
+  if (shouldSendBypassHeader(url.hostname)) {
     headers[bypassHeaderName] = bypassHeaderValue;
   }
 
@@ -251,6 +312,18 @@ function extractAttr(tag, name) {
   return raw === undefined ? undefined : decodeHtml(raw);
 }
 
+/**
+ * Extract the <head> section so body elements (e.g. inline SVG <title> or stray
+ * <link rel="canonical">) are not treated as document head metadata.
+ * Falls back to content before <body> when the optional <head> tag is omitted.
+ */
+function extractHeadSection(htmlWithoutComments) {
+  const headMatch = htmlWithoutComments.match(/<head\b[^>]*>([\s\S]*?)<\/head>/i);
+  if (headMatch) return headMatch[1];
+  const bodyIndex = htmlWithoutComments.search(/<body\b/i);
+  return bodyIndex >= 0 ? htmlWithoutComments.slice(0, bodyIndex) : htmlWithoutComments;
+}
+
 function parseLinkHeaderCanonicals(linkHeader) {
   if (!linkHeader) return [];
   const results = [];
@@ -263,6 +336,31 @@ function parseLinkHeaderCanonicals(linkHeader) {
     }
   }
   return results;
+}
+
+/**
+ * Parse robots directives cleanly by comma so parameterized directives such as
+ * `max-image-preview:none` are NEVER confused with standalone `none` (= noindex, nofollow).
+ * For HTTP `X-Robots-Tag`, strips optional bot prefixes (e.g. `googlebot: noindex`)
+ * while preserving parameterized directives (`max-image-preview:none`, `unavailable_after:...`).
+ */
+function hasBlockingRobotDirective(rawValue, isHttpHeader = false) {
+  if (!rawValue) return false;
+  for (const rawPart of rawValue.split(',')) {
+    let directive = rawPart.trim();
+    if (!directive) continue;
+    if (isHttpHeader) {
+      const colonMatch = directive.match(/^([a-z0-9_-]+)\s*:\s*(.+)$/i);
+      if (colonMatch && !PARAMETERIZED_ROBOT_DIRECTIVES.test(colonMatch[1])) {
+        directive = colonMatch[2].trim();
+      }
+    }
+    const normalized = directive.toLowerCase();
+    if (normalized === 'noindex' || normalized === 'none') {
+      return true;
+    }
+  }
+  return false;
 }
 
 function inspectJsonLdNode(node, findings, path = '$') {
@@ -289,7 +387,6 @@ function inspectJsonLdNode(node, findings, path = '$') {
       }
       if (key === 'dateModified' && trimmed) {
         const parsedMs = Date.parse(trimmed);
-        // Allow +24h buffer for timezone differences
         if (!Number.isNaN(parsedMs) && parsedMs > Date.now() + 86_400_000) {
           findings.futureDates.push(`${fieldPath}="${trimmed}"`);
         }
@@ -305,12 +402,13 @@ function inspectJsonLdNode(node, findings, path = '$') {
 
 function parseHeadSignals(html) {
   const htmlWithoutComments = html.replace(/<!--[\s\S]*?-->/g, '');
+  const headHtml = extractHeadSection(htmlWithoutComments);
   const htmlForH1 = htmlWithoutComments.replace(/<template\b[^>]*>[\s\S]*?<\/template>/gi, '');
 
-  const titleMatches = [...htmlWithoutComments.matchAll(/<title\b[^>]*>([\s\S]*?)<\/title>/gi)];
+  const titleMatches = [...headHtml.matchAll(/<title\b[^>]*>([\s\S]*?)<\/title>/gi)];
   const titles = titleMatches.map((m) => decodeHtml(m[1].replace(/\s+/g, ' ').trim()));
 
-  const linkTags = [...htmlWithoutComments.matchAll(/<link\b[^>]*>/gi)].map(([tag]) => tag);
+  const linkTags = [...headHtml.matchAll(/<link\b[^>]*>/gi)].map(([tag]) => tag);
   const hrefsOfRel = (rel) =>
     linkTags
       .filter((item) => extractAttr(item, 'rel')?.toLowerCase().split(/\s+/).includes(rel))
@@ -326,7 +424,7 @@ function parseHeadSignals(html) {
     )
     .map((item) => ({ hreflang: extractAttr(item, 'hreflang'), href: extractAttr(item, 'href') }));
 
-  const metaTags = [...htmlWithoutComments.matchAll(/<meta\b[^>]*>/gi)].map(([tag]) => tag);
+  const metaTags = [...headHtml.matchAll(/<meta\b[^>]*>/gi)].map(([tag]) => tag);
   const descriptions = metaTags
     .filter((item) => extractAttr(item, 'name')?.toLowerCase() === 'description')
     .map((item) => extractAttr(item, 'content'));
@@ -347,8 +445,11 @@ function parseHeadSignals(html) {
 
   const h1Count = (htmlForH1.match(/<h1\b/gi) ?? []).length;
 
+  // JSON-LD is valid in both <head> and <body>
   const ldJsonBlocks = [
-    ...htmlWithoutComments.matchAll(/<script\b[^>]*type\s*=\s*(?:"application\/ld\+json"|'application\/ld\+json'|application\/ld\+json)[^>]*>([\s\S]*?)<\/script>/gi),
+    ...htmlWithoutComments.matchAll(
+      /<script\b[^>]*type\s*=\s*(?:"application\/ld\+json"|'application\/ld\+json'|application\/ld\+json)[^>]*>([\s\S]*?)<\/script>/gi,
+    ),
   ];
   const ldJsonErrors = [];
   const ldJsonFindings = { types: new Set(), suspiciousValues: [], futureDates: [], urls: [] };
@@ -417,11 +518,7 @@ const warn = (message) => {
   console.log(`  [WARN] ${message}`);
 };
 
-function hasBlockingRobotDirective(value) {
-  return /\b(?:noindex|none)\b/i.test(value || '');
-}
-
-function checkOriginMatch(label, href, base) {
+function checkStrictOriginMatch(label, href, base) {
   if (!expectedCanonicalOrigin || !href) return;
   try {
     const parsed = new URL(href, base);
@@ -430,6 +527,30 @@ function checkOriginMatch(label, href, base) {
     }
   } catch {
     report(false, `${label} is not a valid URL: "${href}"`);
+  }
+}
+
+/**
+ * For JSON-LD `url` fields, legitimate external origins (e.g., partner websites,
+ * image CDNs) are normal. Only flag non-production environment origin leaks
+ * (tested host, loopback, or hosts in ALLOWED_HOSTS that differ from CANONICAL_ORIGIN).
+ */
+function checkJsonLdEnvironmentOriginLeak(label, href, testedUrl) {
+  if (!expectedCanonicalOrigin || !href) return;
+  try {
+    const parsed = new URL(href, testedUrl);
+    if (parsed.origin === expectedCanonicalOrigin) return;
+    const host = parsed.hostname.toLowerCase();
+    const isEnvHost =
+      host === testedUrl.hostname.toLowerCase() || isLoopbackHost(host) || allowedHosts.has(host);
+    if (isEnvHost) {
+      report(
+        false,
+        `${label} leaks non-production origin "${parsed.origin}" (expected "${expectedCanonicalOrigin}"): ${href}`,
+      );
+    }
+  } catch {
+    // ignore non-URL values
   }
 }
 
@@ -455,9 +576,11 @@ async function checkUrl({ target, expectedStatus }) {
   report(page.hops.length <= 1, `redirect hops: ${page.hops.length}`);
   const tempHops = page.hops.filter((hop) => TEMPORARY_REDIRECTS.has(hop.status));
   if (tempHops.length > 0) {
-    warn(`redirect chain contains temporary status (${tempHops.map((h) => h.status).join(', ')}); prefer 301/308 for canonicalization`);
+    warn(
+      `redirect chain contains temporary status (${tempHops.map((h) => h.status).join(', ')}); prefer 301/308 for canonicalization`,
+    );
   } else if (page.hops.some((hop) => !PERMANENT_REDIRECTS.has(hop.status))) {
-    warn(`redirect chain contains non-301/308 status`);
+    warn('redirect chain contains non-301/308 status');
   }
 
   report(page.status === expectedStatus, `final HTTP status: ${page.status} (expected ${expectedStatus}, ${page.ttfbMs}ms)`);
@@ -465,17 +588,29 @@ async function checkUrl({ target, expectedStatus }) {
     warn(`slow SSR TTFB: ${page.ttfbMs}ms (> ${ttfbWarnMs}ms threshold)`);
   }
   if (page.bodyBytes > maxBodyWarnBytes) {
-    warn(`large HTML body: ${(page.bodyBytes / 1_000_000).toFixed(2)} MB (> ${(maxBodyWarnBytes / 1_000_000).toFixed(2)} MB threshold)`);
+    warn(
+      `large HTML body: ${(page.bodyBytes / 1_000_000).toFixed(2)} MB (> ${(maxBodyWarnBytes / 1_000_000).toFixed(2)} MB threshold)`,
+    );
   }
 
   const head = parseHeadSignals(page.body || '');
 
   // Aggregate all indexability signals across HTML meta (robots + googlebot) and HTTP X-Robots-Tag
-  const robotSources = [
-    ...head.robotsMetas.map((m) => `<meta name="${m.name}">=${m.content}`),
-    ...(page.xRobotsTag ? [`X-Robots-Tag=${page.xRobotsTag}`] : []),
+  const robotEntries = [
+    ...head.robotsMetas.map((m) => ({
+      label: `<meta name="${m.name}">=${m.content}`,
+      blocking: hasBlockingRobotDirective(m.content, false),
+    })),
+    ...(page.xRobotsTag
+      ? [
+          {
+            label: `X-Robots-Tag=${page.xRobotsTag}`,
+            blocking: hasBlockingRobotDirective(page.xRobotsTag, true),
+          },
+        ]
+      : []),
   ];
-  const blockingSignals = robotSources.filter((s) => hasBlockingRobotDirective(s.split('=').slice(1).join('=')));
+  const blockingSignals = robotEntries.filter((e) => e.blocking).map((e) => e.label);
 
   // Non-200 dedicated validation paths (4xx / 503)
   if (expectedStatus === 503) {
@@ -522,7 +657,7 @@ async function checkUrl({ target, expectedStatus }) {
   }
 
   console.log(
-    `  robots: ${robotSources.length > 0 ? robotSources.join(' | ') : '(none)'} | H1: ${head.h1Count} | hreflang: ${head.hreflangs.length} | JSON-LD: ${head.ldJsonCount}`,
+    `  robots: ${robotEntries.length > 0 ? robotEntries.map((e) => e.label).join(' | ') : '(none)'} | H1: ${head.h1Count} | hreflang: ${head.hreflangs.length} | JSON-LD: ${head.ldJsonCount}`,
   );
 
   if (blockingSignals.length > 0) {
@@ -550,10 +685,13 @@ async function checkUrl({ target, expectedStatus }) {
     warn(`JSON-LD future dateModified: ${futureDate}`);
   }
 
-  // Canonical checks (HTML + HTTP Link header)
+  // Canonical checks (<head> HTML + HTTP Link header)
   const linkHeaderCanonicals = parseLinkHeaderCanonicals(page.linkHeader);
   if (head.canonicals.length > 1) {
-    report(false, `duplicate HTML <link rel="canonical"> tags (${head.canonicals.length}): ${head.canonicals.join(', ')}`);
+    report(
+      false,
+      `duplicate HTML <link rel="canonical"> tags (${head.canonicals.length}): ${head.canonicals.join(', ')}`,
+    );
   }
   if (linkHeaderCanonicals.length > 1) {
     report(false, `duplicate HTTP Link canonical headers (${linkHeaderCanonicals.length})`);
@@ -573,10 +711,12 @@ async function checkUrl({ target, expectedStatus }) {
 
   // Origin leakage checks when CANONICAL_ORIGIN is configured
   if (expectedCanonicalOrigin) {
-    for (const ogUrl of head.ogUrls) checkOriginMatch('og:url', ogUrl, page.finalUrl);
-    for (const item of head.ldJsonFindings.urls) checkOriginMatch(`JSON-LD ${item.fieldPath}`, item.url, page.finalUrl);
+    for (const ogUrl of head.ogUrls) checkStrictOriginMatch('og:url', ogUrl, page.finalUrl);
+    for (const item of head.ldJsonFindings.urls) {
+      checkJsonLdEnvironmentOriginLeak(`JSON-LD ${item.fieldPath}`, item.url, page.finalUrl);
+    }
     if (!allowCrossOriginHreflang) {
-      for (const hl of head.hreflangs) checkOriginMatch(`hreflang(${hl.hreflang})`, hl.href, page.finalUrl);
+      for (const hl of head.hreflangs) checkStrictOriginMatch(`hreflang(${hl.hreflang})`, hl.href, page.finalUrl);
     }
   }
 
@@ -587,7 +727,7 @@ async function checkUrl({ target, expectedStatus }) {
   }
 
   console.log(`  canonical: ${effectiveCanonical}`);
-  checkOriginMatch('canonical', effectiveCanonical, page.finalUrl);
+  checkStrictOriginMatch('canonical', effectiveCanonical, page.finalUrl);
 
   const canonicalOnTested = rebaseToTestedOrigin(effectiveCanonical, page.finalUrl);
   const matchesFinal = canonicalOnTested.href === page.finalUrl.href;

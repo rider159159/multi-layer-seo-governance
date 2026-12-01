@@ -63,7 +63,7 @@ Focus on failures that occur **between layers** (for single-layer fundamentals s
 
 - **Guard Against `noindex` & Staging Leaks:** Check `<meta name="robots">`, `<meta name="googlebot">`, and HTTP `X-Robots-Tag` (watching for both `noindex` and `none`, since `none` = `noindex, nofollow`). Confirm production never inherits staging `noindex` flags and staging/preview domains stay blocked from indexing.
 - **Distinguish Confirmed Missing (`404`/`410`) from Upstream / Config Failures (`503`):**
-  - **Confirmed resource/request errors (`400`, `404`, `410`):** Return **`404`** (or `410` if permanently removed) with a `noindex, follow` empty state that does **not** inherit homepage `og:url`, descriptions, or `Organization`/`WebSite` JSON-LD.
+  - **Confirmed resource/request errors (`400`, `404`, `410`):** Return **`404`** (or `410` if permanently removed) with a `noindex, follow` empty state that does **not** inherit homepage `og:url`, descriptions, or `Organization`/`WebSite` JSON-LD. When mapping `400 → 404`, pair with post-release `404`-rate monitoring so an SSR request-building bug cannot silently turn valid URLs into mass `404`s.
   - **Upstream timeouts, rate limits, auth/WAF blocks, or server errors (`408`, `429`, `401`, `403`, `5xx`, network timeout):** Return **`503` + `Retry-After`** and disable SSR retry storms against unhealthy backends. Never blanket-map all backend `4xx` to `404` (an expired SSR cookie or WAF `403` would tell crawlers pages no longer exist—alert on `401`/`403` as config/infra incidents). Never return `200` on error UIs (soft-404).
   - **Note on duration:** `503` protects rankings only during **short-term** outages; sustained `5xx` responses eventually lead to de-indexing.
 
@@ -73,7 +73,7 @@ Large organizations receive competing inputs from search guidelines, product/SEO
 
 1. **Check Existing Locks First:** Read inline comments, ADRs, and the ownership map before modifying unusual SEO behavior. Never silently revert a locked trade-off back to generic SEO advice.
 2. **Formal Supersede Workflow (When Specs Legitimately Change):**
-   - Before editing a locked decision, share the previous decision's rationale and owner with the requester for explicit confirmation.
+   - Before editing a locked decision, share the previous decision's rationale with the requester **and** confirm the change with the existing owner (both sides must stay aligned).
    - Once confirmed, append/update the Decision Lock table with the new owner, date, and rationale **linking to the superseded entry** rather than silently erasing history.
    - If the same decision flips twice within a short period, pause implementation and ask stakeholders for a single finalized spec first.
 3. **Commit & PR/MR Provenance:** Every SEO commit and PR/MR description must state **who requested the change and on what basis** (ticket ID, search-engine doc, audit finding, or live index check) so future maintainers know whether it can safely be changed.
@@ -94,8 +94,8 @@ Browser DevTools show hydrated client DOM and hide redirect chains, HTTP `Link` 
 Run the bundled zero-dependency checker against localhost or an explicitly allowlisted staging host:
 
 ```bash
-# Localhost (supports optional @expectedStatus suffix for 404/503 verification)
-node scripts/check-seo-url.mjs '/products/12345/' '/products/missing@404' '/search?bad=1@503'
+# Localhost (prefix non-200 URLs with --expect <status> for 404/503 verification)
+node scripts/check-seo-url.mjs '/products/12345/' --expect 404 '/products/missing' --expect 503 '/search?bad=1'
 
 # Staging host requiring bot/captcha bypass header, verifying production canonical origin
 BASE_URL=https://staging.example.com \
@@ -108,7 +108,7 @@ EXPECT_INDEXABLE=1 \
 node scripts/check-seo-url.mjs '/products/12345/'
 ```
 
-The script verifies: redirect hops (`301`/`308` permanent vs. temporary), final status (or `@404`/`@503` expectations including `Retry-After` and empty-page metadata leakage checks), TTFB, duplicate canonicals, HTML vs. HTTP `Link` canonical conflicts, `CANONICAL_ORIGIN` leaks, canonical↔redirect loops, `robots`/`googlebot`/`X-Robots-Tag` (`noindex` and `none`), `H1` count, JSON-LD syntax + `"null"`/`"undefined"`/`"Invalid Date"` warnings, and secondary `rel="next"` self-loops (note: Google no longer uses `rel="next"`/`"prev"`, though other crawlers may).
+The script verifies: redirect hops (`301`/`308` permanent vs. temporary), final status (or `--expect 404`/`--expect 503` including `Retry-After` and empty-page metadata leakage checks), TTFB, `<head>`-scoped `<title>` and canonicals (ignoring inline SVG `<title>` in `<body>`), duplicate canonicals, HTML vs. HTTP `Link` canonical conflicts, `CANONICAL_ORIGIN` leaks (strict on canonical/`og:url`, environment-origin leak detection on JSON-LD `url`), canonical↔redirect loops, exact robots directive parsing across `robots`/`googlebot`/`X-Robots-Tag` (never misreading `max-image-preview:none` as `none`), `H1` count, JSON-LD syntax + `"null"`/`"undefined"`/`"Invalid Date"` warnings, and secondary `rel="next"` self-loops (Google no longer uses `rel="next"`/`"prev"`, though other crawlers may). Bypass headers are only sent to hosts marked `!bypass`/`REQUIRE_BYPASS_HOSTS` (never `DENY_HOSTS`), and spoofed crawler User-Agents are refused on non-local hosts.
 
 ### External Audits & Organic Traffic Drops
 

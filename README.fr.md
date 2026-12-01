@@ -2,6 +2,8 @@
 
 [English](./README.md) | [繁體中文](./README.zh-TW.md) | [简体中文](./README.zh-CN.md) | [日本語](./README.ja.md) | [한국어](./README.ko.md) | [Español](./README.es.md) | **Français**
 
+> Note : la version anglaise ([README.md](./README.md)) fait foi ; les traductions peuvent occasionnellement accuser un léger retard.
+
 > Un Agent Skill de Technical SEO conçu pour les **sites SSR de grande envergure, multi-équipes et multicouches (CDN / Gateway / Nginx + API Backend + Frontend SSR + CMS / Données)**. Testé avec Claude Code et conçu pour tout outil compatible avec le format `SKILL.md`.
 
 ---
@@ -51,7 +53,7 @@ multi-layer-seo-governance/
 │   └── audit-triage.md                    # Procédure de triage et d'attribution d'audits SEO en 4 étapes
 └── scripts/
     ├── check-seo-url.mjs                  # Vérificateur HTTP/SSR Node.js 18+ sans dépendance
-    └── check-seo-url.test.mjs             # Suite de tests de non-régression node:test (20 cas)
+    └── check-seo-url.test.mjs             # Suite de tests de non-régression node:test (24 cas)
 ```
 
 ---
@@ -71,8 +73,8 @@ Copiez `references/ownership-map.template.md` dans votre dépôt (par ex. `.clau
 ### 3. Vérifier les modifications du point de vue du robot
 
 ```bash
-# Serveur local (ajouter @404 ou @503 pour valider des réponses non-200)
-node scripts/check-seo-url.mjs '/products/12345/' '/products/missing@404' '/search?bad=1@503'
+# Serveur local (préfixer les URL non-200 avec --expect 404 ou --expect 503)
+node scripts/check-seo-url.mjs '/products/12345/' --expect 404 '/products/missing' --expect 503 '/search?bad=1'
 
 # Staging avec en-tête bypass obligatoire + vérification de l'origine canonique de prod
 BASE_URL=https://staging.example.com \
@@ -91,11 +93,11 @@ node --test scripts/check-seo-url.test.mjs
 Ce que vérifie automatiquement `check-seo-url.mjs` (zéro dépendance, Node.js 18+) :
 - Nombre de sauts, redirections permanentes (`301`/`308`) vs temporaires (`302`/`303`/`307`), protection anti-boucle et vérification que la redirection aboutit directement sur l'URL canonique
 - Code HTTP final, TTFB (`ms`) et timeout par requête (`AbortSignal.timeout`)
-- Assertions `@404` / `@503` (fuites `og:url` d'accueil et JSON-LD `Organization`/`WebSite` en 4xx ; présence de `Retry-After` en 503)
-- Doublons `<link rel="canonical">`, conflits HTML vs en-tête HTTP `Link`, fuites de `CANONICAL_ORIGIN`, boucles canonical↔redirection et signal secondaire `rel="next"` (Google n'utilise plus `rel="next"`, conservé pour les autres moteurs)
-- Indexabilité croisée sur `<meta name="robots">`, `<meta name="googlebot">` et `X-Robots-Tag` (`noindex` et `none` ; erreur stricte avec `EXPECT_INDEXABLE=1`)
-- `<title>`, doublons meta description, nombre de `H1` (hors commentaires et `<template>`), syntaxe JSON-LD + alertes `"null"`/`"undefined"`/`"Invalid Date"` et `dateModified` dans le futur
-- Garde-fous de sécurité : `localhost` uniquement par défaut, en-tête bypass obligatoire via `!bypass` / `REQUIRE_BYPASS_HOSTS`, blocage de la prod via `DENY_HOSTS` (dérogation manuelle limitée à 1 URL via `ALLOW_PRODUCTION_SINGLE_URL=1`), temporisation non locale et arrêt immédiat sur `HONEYPOT_MARKER`, en-tête de challenge WAF ou `403`/`429` inattendu
+- Assertions `--expect 404` / `--expect 503` (fuites `og:url` d'accueil et JSON-LD `Organization`/`WebSite` en 4xx ; présence de `Retry-After` en 503)
+- `<link rel="canonical">` et `<title>` limités à `<head>` (ignorant les `<title>` SVG dans `<body>` ou les canonicals hors `<head>`), conflits HTML vs en-tête HTTP `Link`, vérification de `CANONICAL_ORIGIN` (stricte sur canonical/`og:url` ; détection de fuite d'origine d'environnement sur JSON-LD `url`), boucles canonical↔redirection et signal secondaire `rel="next"` (Google n'utilise plus `rel="next"`, conservé pour les autres moteurs)
+- Analyse exacte des directives dans `<meta name="robots">`, `<meta name="googlebot">` et `X-Robots-Tag` (détecte `noindex` et `none` sans faux positif sur `max-image-preview:none` ; erreur stricte avec `EXPECT_INDEXABLE=1`)
+- Doublons meta description, nombre de `H1` (hors commentaires et `<template>`), syntaxe JSON-LD + alertes `"null"`/`"undefined"`/`"Invalid Date"` et `dateModified` dans le futur
+- Garde-fous de sécurité : `localhost` uniquement par défaut, en-tête bypass envoyé **uniquement** aux hôtes `!bypass`/`REQUIRE_BYPASS_HOSTS` (jamais à `DENY_HOSTS`), blocage de la prod via `DENY_HOSTS` (dérogation manuelle limitée à 1 URL via `ALLOW_PRODUCTION_SINGLE_URL=1`), refus des User-Agents usurpés (`Googlebot`/`Bingbot`) hors local, temporisation non locale et arrêt immédiat sur `HONEYPOT_MARKER`, en-tête de challenge WAF ou `403`/`429` inattendu
 
 ---
 
