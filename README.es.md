@@ -53,7 +53,7 @@ multi-layer-seo-governance/
 │   └── audit-triage.md                    # Flujo de triaje y atribución de auditorías SEO en 4 etapas
 └── scripts/
     ├── check-seo-url.mjs                  # Verificador HTTP/SSR en Node.js 18+ sin dependencias
-    └── check-seo-url.test.mjs             # Suite de regresión con node:test (24 casos)
+    └── check-seo-url.test.mjs             # Suite de regresión con node:test
 ```
 
 ---

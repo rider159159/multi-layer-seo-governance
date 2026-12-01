@@ -59,12 +59,18 @@
  *   TREAT_LOOPBACK_AS_REMOTE     Test-only: set to `1` to exercise non-local guardrails on 127.0.0.1
  */
 
-const LOCAL_HOSTS = new Set(['localhost', '::1']);
+const LOCAL_HOSTS = new Set(['localhost', '::1', '0:0:0:0:0:0:0:1']);
 const PERMANENT_REDIRECTS = new Set([301, 308]);
 const TEMPORARY_REDIRECTS = new Set([302, 303, 307]);
 const DEFAULT_CHALLENGE_HEADERS = ['cf-mitigated', 'x-amzn-waf-action'];
 const PARAMETERIZED_ROBOT_DIRECTIVES = /^(?:max-snippet|max-image-preview|max-video-preview|unavailable_after)$/i;
-const SPOOFED_CRAWLER_UA = /\b(?:googlebot|bingbot)\b/i;
+const SPOOFED_CRAWLER_UA =
+  /\b(?:googlebot|adsbot-google|google-inspectiontool|googleother|storebot-google|bingbot|applebot|yandexbot|baiduspider|duckduckbot|gptbot|oai-searchbot|claudebot|perplexitybot)\b/i;
+
+function normalizeHostname(hostname) {
+  const lower = (hostname || '').trim().toLowerCase();
+  return lower.startsWith('[') && lower.endsWith(']') ? lower.slice(1, -1) : lower;
+}
 
 const baseUrl = process.env.BASE_URL || 'http://localhost:3000';
 const treatLoopbackAsRemote = process.env.TREAT_LOOPBACK_AS_REMOTE === '1';
@@ -73,27 +79,27 @@ const allowedHosts = new Set();
 const requireBypassHosts = new Set(
   (process.env.REQUIRE_BYPASS_HOSTS || '')
     .split(',')
-    .map((h) => h.trim().toLowerCase())
+    .map(normalizeHostname)
     .filter(Boolean),
 );
 for (const entry of (process.env.ALLOWED_HOSTS || '').split(',')) {
   const trimmed = entry.trim().toLowerCase();
   if (!trimmed) continue;
   if (trimmed.endsWith('!bypass')) {
-    const host = trimmed.slice(0, -'!bypass'.length);
+    const host = normalizeHostname(trimmed.slice(0, -'!bypass'.length));
     if (host) {
       allowedHosts.add(host);
       requireBypassHosts.add(host);
     }
   } else {
-    allowedHosts.add(trimmed);
+    allowedHosts.add(normalizeHostname(trimmed));
   }
 }
 
 const denyHosts = new Set(
   (process.env.DENY_HOSTS || '')
     .split(',')
-    .map((h) => h.trim().toLowerCase())
+    .map(normalizeHostname)
     .filter(Boolean),
 );
 const allowProdSingleUrl = process.env.ALLOW_PRODUCTION_SINGLE_URL === '1';
@@ -162,8 +168,8 @@ if (inputSpecs.length === 0) {
 }
 
 function isLoopbackHost(hostname) {
-  const lower = hostname.toLowerCase();
-  return LOCAL_HOSTS.has(lower) || /^127\.\d+\.\d+\.\d+$/.test(lower);
+  const host = normalizeHostname(hostname);
+  return LOCAL_HOSTS.has(host) || /^127\.\d+\.\d+\.\d+$/.test(host);
 }
 
 function isLocalHost(hostname) {
@@ -172,14 +178,14 @@ function isLocalHost(hostname) {
 }
 
 function shouldSendBypassHeader(hostname) {
-  const host = hostname.toLowerCase();
+  const host = normalizeHostname(hostname);
   if (isLocalHost(host)) return false;
   if (denyHosts.has(host)) return false;
   return requireBypassHosts.has(host) && Boolean(bypassHeaderName && bypassHeaderValue);
 }
 
 function assertAllowed(url) {
-  const host = url.hostname.toLowerCase();
+  const host = normalizeHostname(url.hostname);
   if (isLocalHost(host)) return;
 
   if (SPOOFED_CRAWLER_UA.test(userAgent)) {
@@ -540,9 +546,9 @@ function checkJsonLdEnvironmentOriginLeak(label, href, testedUrl) {
   try {
     const parsed = new URL(href, testedUrl);
     if (parsed.origin === expectedCanonicalOrigin) return;
-    const host = parsed.hostname.toLowerCase();
+    const host = normalizeHostname(parsed.hostname);
     const isEnvHost =
-      host === testedUrl.hostname.toLowerCase() || isLoopbackHost(host) || allowedHosts.has(host);
+      host === normalizeHostname(testedUrl.hostname) || isLoopbackHost(host) || allowedHosts.has(host);
     if (isEnvHost) {
       report(
         false,

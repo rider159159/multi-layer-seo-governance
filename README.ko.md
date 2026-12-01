@@ -58,7 +58,7 @@ multi-layer-seo-governance/
 │   └── audit-triage.md                    # 외부 SEO 감사 4단계 트리아지 워크플로
 └── scripts/
     ├── check-seo-url.mjs                  # 무의존성 Node.js 18+ 크롤러 관점 검증 스크립트
-    └── check-seo-url.test.mjs             # 내장 node:test 회귀 테스트 (24개 케이스)
+    └── check-seo-url.test.mjs             # 내장 node:test 회귀 테스트 스위트
 ```
 
 ---

@@ -58,7 +58,7 @@ multi-layer-seo-governance/
 │   └── audit-triage.md                    # 外部 SEO 監査 4 段階トリアージ手順
 └── scripts/
     ├── check-seo-url.mjs                  # ゼロ依存 Node.js 18+ クローラー視点検証スクリプト
-    └── check-seo-url.test.mjs             # node:test 回帰テストスイート（24 ケース）
+    └── check-seo-url.test.mjs             # node:test 回帰テストスイート
 ```
 
 ---

@@ -53,7 +53,7 @@ multi-layer-seo-governance/
 │   └── audit-triage.md                    # Procédure de triage et d'attribution d'audits SEO en 4 étapes
 └── scripts/
     ├── check-seo-url.mjs                  # Vérificateur HTTP/SSR Node.js 18+ sans dépendance
-    └── check-seo-url.test.mjs             # Suite de tests de non-régression node:test (24 cas)
+    └── check-seo-url.test.mjs             # Suite de tests de non-régression node:test
 ```
 
 ---

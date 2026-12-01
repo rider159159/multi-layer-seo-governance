@@ -51,7 +51,7 @@ multi-layer-seo-governance/
 │   └── audit-triage.md                    # 4-stage external SEO audit triage & attribution workflow
 └── scripts/
     ├── check-seo-url.mjs                  # Zero-dependency Node.js 18+ HTTP/SSR SEO verifier
-    └── check-seo-url.test.mjs             # Built-in node:test regression suite (24 test cases)
+    └── check-seo-url.test.mjs             # Built-in node:test regression suite
 ```
 
 ---

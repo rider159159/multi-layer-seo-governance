@@ -58,7 +58,7 @@ multi-layer-seo-governance/
 │   └── audit-triage.md                    # 外部 SEO 稽核單 4 階段排查與歸屬流程
 └── scripts/
     ├── check-seo-url.mjs                  # 無依賴 Node.js 18+ 爬蟲視角驗證腳本
-    └── check-seo-url.test.mjs             # 內建 node:test 回歸測試（24 項案例）
+    └── check-seo-url.test.mjs             # 內建 node:test 回歸測試套件
 ```
 
 ---

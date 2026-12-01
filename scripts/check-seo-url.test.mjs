@@ -304,16 +304,52 @@ describe('check-seo-url.mjs safety guardrails (offline + simulated remote)', () 
     assert.equal(lastSeenHeaders['x-crawl-test-bypass'], 'TEST_BYPASS_TOKEN');
   });
 
-  it('refuses spoofed Googlebot/Bingbot User-Agent on non-local hosts', async () => {
-    const r = await runChecker(['/log-headers'], {
-      TREAT_LOOPBACK_AS_REMOTE: '1',
-      DENY_HOSTS: '127.0.0.1',
-      ALLOW_PRODUCTION_SINGLE_URL: '1',
-      USER_AGENT: 'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)',
+  it('refuses spoofed crawler User-Agents (Googlebot, AdsBot-Google, Google-InspectionTool, Applebot, etc.) on non-local hosts', async () => {
+    const spoofedUas = [
+      'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)',
+      'AdsBot-Google (+http://www.google.com/adsbot.html)',
+      'Mozilla/5.0 (compatible; Google-InspectionTool/1.0)',
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_5) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/13.1.1 Safari/605.1.15 (Applebot/0.1)',
+    ];
+    for (const ua of spoofedUas) {
+      const r = await runChecker(['/log-headers'], {
+        TREAT_LOOPBACK_AS_REMOTE: '1',
+        DENY_HOSTS: '127.0.0.1',
+        ALLOW_PRODUCTION_SINGLE_URL: '1',
+        USER_AGENT: ua,
+      });
+      assert.equal(r.code, 2, `Expected refusal for UA: ${ua}`);
+      assert.match(r.stderr, /Refusing spoofed crawler User-Agent/);
+      assert.deepEqual(requestedPaths, []);
+    }
+  });
+
+  it('allows IPv6 loopback http://[::1] as localhost by default', async () => {
+    const ipv6Server = http.createServer((req, res) => {
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end(page('<link rel="canonical" href="https://www.example.com/ok/">'));
     });
-    assert.equal(r.code, 2);
-    assert.match(r.stderr, /Refusing spoofed crawler User-Agent/);
-    assert.deepEqual(requestedPaths, []);
+    let started = false;
+    try {
+      await new Promise((resolve, reject) => {
+        ipv6Server.once('error', reject);
+        ipv6Server.listen(0, '::1', resolve);
+      });
+      started = true;
+    } catch {
+      // Skip if host kernel disables IPv6 loopback
+      return;
+    }
+    try {
+      const port = ipv6Server.address().port;
+      const r = await runChecker([`http://[::1]:${port}/ok/`], {
+        CANONICAL_ORIGIN: 'https://www.example.com',
+      });
+      assert.equal(r.code, 0, r.output);
+      assert.match(r.stdout, /canonical matches final URL verbatim/);
+    } finally {
+      if (started) await new Promise((resolve) => ipv6Server.close(resolve));
+    }
   });
 
   it('aborts batch immediately on remote 403, 429, WAF challenge header, and HONEYPOT_MARKER', async () => {
