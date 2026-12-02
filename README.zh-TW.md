@@ -65,7 +65,16 @@ multi-layer-seo-governance/
 
 ## 5 分鐘快速導入
 
-### 1. 安裝 Skill 到你的 AI 工具目錄
+### 1. 安裝 Skill
+
+**方式一：一行指令安裝（推薦，支援 Claude Code 與其他相容 `SKILL.md` 的 AI 工具）**
+
+```bash
+npx skills add rider159159/multi-layer-seo-governance
+```
+
+**方式二：手動複製到你的 AI 工具目錄**
+
 - **Claude Code（專案層級）**：`.claude/skills/multi-layer-seo-governance/`
 - **Claude Code（使用者層級）**：`~/.claude/skills/multi-layer-seo-governance/`
 - **其他支援 `SKILL.md` 格式的工具**：放入該工具對應的 skills 目錄。

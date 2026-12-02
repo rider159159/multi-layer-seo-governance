@@ -58,7 +58,15 @@ multi-layer-seo-governance/
 
 ## Installation & Setup (5 Minutes)
 
-### 1. Copy the skill into your agent's skills directory
+### 1. Install the skill
+
+**Option A — One-line CLI install (recommended, works with Claude Code and other `SKILL.md`-compatible agents):**
+
+```bash
+npx skills add rider159159/multi-layer-seo-governance
+```
+
+**Option B — Manual copy:**
 
 - **Claude Code (project-level):** `.claude/skills/multi-layer-seo-governance/`
 - **Claude Code (user-level):** `~/.claude/skills/multi-layer-seo-governance/`
