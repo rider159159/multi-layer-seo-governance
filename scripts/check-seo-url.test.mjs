@@ -80,6 +80,10 @@ before(async () => {
       '/log-headers': [200, {}, page('<link rel="canonical" href="https://www.example.com/log-headers">')],
       '/forbidden': [403, {}, 'blocked'],
       '/ratelimited': [429, {}, 'slow down'],
+      '/ratelimited-with-retry': [429, { 'retry-after': '60' }, 'slow down'],
+      '/auth-with-hdr': [401, { 'www-authenticate': 'Bearer realm="account"' }, 'login required'],
+      '/auth-no-hdr': [401, {}, 'login required'],
+      '/two-hop-non-hsts': [301, { location: '/ok' }, ''],
       '/waf-challenge': [200, { 'cf-mitigated': 'challenge' }, page('')],
       '/img-preview': [
         200,
@@ -544,6 +548,37 @@ describe('check-seo-url.mjs non-200 expectations, JSON-LD, body size & timeout',
     const ok = await runChecker(['--expect', '503', '/outage-with-retry']);
     assert.equal(ok.code, 0, ok.output);
     assert.match(ok.stdout, /\[OK\] 503 Retry-After header: 120/);
+  });
+
+  it('validates --expect 401, 403, and 429 visitor responses with their applicable headers', async () => {
+    const authOk = await runChecker(['--expect', '401', '/auth-with-hdr']);
+    assert.equal(authOk.code, 0, authOk.output);
+    assert.match(authOk.stdout, /\[OK\] 401 WWW-Authenticate header: Bearer realm="account"/);
+    assert.doesNotMatch(authOk.stdout, /4xx page has no noindex/);
+
+    const authWarn = await runChecker(['--expect', '401', '/auth-no-hdr']);
+    assert.equal(authWarn.code, 0, authWarn.output);
+    assert.match(authWarn.stdout, /\[WARN\] 401 response has no WWW-Authenticate header/);
+
+    const forbiddenOk = await runChecker(['--expect', '403', '/forbidden']);
+    assert.equal(forbiddenOk.code, 0, forbiddenOk.output);
+    assert.match(forbiddenOk.stdout, /\[OK\] final HTTP status: 403/);
+    assert.doesNotMatch(forbiddenOk.stdout, /4xx page has no noindex/);
+
+    const rateOk = await runChecker(['--expect', '429', '/ratelimited-with-retry']);
+    assert.equal(rateOk.code, 0, rateOk.output);
+    assert.match(rateOk.stdout, /\[OK\] 429 Retry-After header: 60/);
+    assert.doesNotMatch(rateOk.stdout, /4xx page has no noindex/);
+
+    const rateWarn = await runChecker(['--expect', '429', '/ratelimited']);
+    assert.equal(rateWarn.code, 0, rateWarn.output);
+    assert.match(rateWarn.stdout, /\[WARN\] 429 response has no Retry-After header/);
+  });
+
+  it('still flags non-HSTS 2-hop redirect chains as NG', async () => {
+    const r = await runChecker(['/two-hop-non-hsts']);
+    assert.equal(r.code, 1);
+    assert.match(r.stdout, /\[NG\] redirect hops: 2/);
   });
 
   it('warns on JSON-LD null/undefined/Invalid Date and future dateModified, and fails invalid JSON', async () => {

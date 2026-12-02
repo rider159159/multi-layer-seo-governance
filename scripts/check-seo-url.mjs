@@ -298,6 +298,7 @@ async function fetchOnce(url, expectedStatus = 200) {
     location: response.headers.get('location'),
     xRobotsTag: response.headers.get('x-robots-tag'),
     retryAfter: response.headers.get('retry-after'),
+    wwwAuthenticate: response.headers.get('www-authenticate'),
     linkHeader: response.headers.get('link') || '',
     body,
   };
@@ -500,10 +501,31 @@ async function followRedirects(startUrl, expectedStatus) {
       return { hops, finalUrl: currentUrl, exceededMaxHops: true, ...res };
     }
     const nextUrl = new URL(res.location, currentUrl);
-    hops.push({ status: res.status, to: nextUrl.href, ttfbMs: res.ttfbMs });
+    hops.push({ status: res.status, from: currentUrl.href, to: nextUrl.href, ttfbMs: res.ttfbMs });
     currentUrl = nextUrl;
   }
   return { hops, finalUrl: currentUrl, exceededMaxHops: true, timedOut: false, status: 0, body: '' };
+}
+
+/**
+ * HSTS preload requires upgrading `http://host/path` to `https://host/path` on the
+ * exact same host before redirecting to the canonical host/path (2 hops total).
+ */
+function isHstsTwoHopUpgrade(hops) {
+  if (hops.length !== 2) return false;
+  try {
+    const firstFrom = new URL(hops[0].from);
+    const firstTo = new URL(hops[0].to);
+    return (
+      firstFrom.protocol === 'http:' &&
+      firstTo.protocol === 'https:' &&
+      normalizeHostname(firstFrom.hostname) === normalizeHostname(firstTo.hostname) &&
+      firstFrom.pathname === firstTo.pathname &&
+      firstFrom.search === firstTo.search
+    );
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -579,7 +601,13 @@ async function checkUrl({ target, expectedStatus }) {
     return;
   }
 
-  report(page.hops.length <= 1, `redirect hops: ${page.hops.length}`);
+  const hstsTwoHop = isHstsTwoHopUpgrade(page.hops);
+  report(
+    page.hops.length <= 1 || hstsTwoHop,
+    hstsTwoHop
+      ? 'redirect hops: 2 (same-host HTTP->HTTPS HSTS upgrade + canonical hop)'
+      : `redirect hops: ${page.hops.length}`,
+  );
   const tempHops = page.hops.filter((hop) => TEMPORARY_REDIRECTS.has(hop.status));
   if (tempHops.length > 0) {
     warn(
@@ -618,9 +646,30 @@ async function checkUrl({ target, expectedStatus }) {
   ];
   const blockingSignals = robotEntries.filter((e) => e.blocking).map((e) => e.label);
 
-  // Non-200 dedicated validation paths (4xx / 503)
+  // Non-200 dedicated validation paths (401 / 403 / 429 / 4xx / 503)
   if (expectedStatus === 503) {
     report(Boolean(page.retryAfter), `503 Retry-After header: ${page.retryAfter ?? '(missing)'}`);
+    return;
+  }
+  if (expectedStatus === 401) {
+    if (page.status !== expectedStatus) return;
+    if (page.wwwAuthenticate) {
+      report(true, `401 WWW-Authenticate header: ${page.wwwAuthenticate}`);
+    } else {
+      warn('401 response has no WWW-Authenticate header');
+    }
+    return;
+  }
+  if (expectedStatus === 403) {
+    return;
+  }
+  if (expectedStatus === 429) {
+    if (page.status !== expectedStatus) return;
+    if (page.retryAfter) {
+      report(true, `429 Retry-After header: ${page.retryAfter}`);
+    } else {
+      warn('429 response has no Retry-After header');
+    }
     return;
   }
   if (expectedStatus >= 400 && expectedStatus < 500) {
