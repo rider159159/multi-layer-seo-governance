@@ -90,6 +90,31 @@ node scripts/check-seo-url.mjs '/products/12345/'
 node --test scripts/check-seo-url.test.mjs
 ```
 
+Example output (`node scripts/check-seo-url.mjs '/products/12345' --expect 404 '/products/missing' --expect 503 '/search?bad=1'`):
+
+```text
+=== http://localhost:3000/products/12345 ===
+  -> 301 http://localhost:3000/products/12345/ (30ms)
+  [OK] redirect hops: 1
+  [OK] final HTTP status: 200 (expected 200, 3ms)
+  [OK] title: Example Product
+  robots: (none) | H1: 1 | hreflang: 0 | JSON-LD: 0
+  canonical: http://localhost:3000/products/12345/
+  [OK] canonical matches final URL verbatim (normalized)
+
+=== http://localhost:3000/products/missing (expect HTTP 404) ===
+  [OK] redirect hops: 0
+  [OK] final HTTP status: 404 (expected 404, 1ms)
+  [OK] 4xx indexability guard present (<meta name="robots">=noindex, follow)
+
+=== http://localhost:3000/search?bad=1 (expect HTTP 503) ===
+  [OK] redirect hops: 0
+  [OK] final HTTP status: 503 (expected 503, 1ms)
+  [OK] 503 Retry-After header: 120
+
+Completed (4 HTTP requests)
+```
+
 What `check-seo-url.mjs` verifies automatically (zero dependencies, Node.js 18+):
 - Redirect hops, permanent (`301`/`308`) vs. temporary (`302`/`303`/`307`), redirect-loop protection, and ensuring redirects land directly on canonical
 - Final HTTP status, TTFB (`ms`), and per-request timeout (`AbortSignal.timeout`)

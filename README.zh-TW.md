@@ -95,6 +95,31 @@ node scripts/check-seo-url.mjs '/products/12345/'
 node --test scripts/check-seo-url.test.mjs
 ```
 
+執行輸出範例（`node scripts/check-seo-url.mjs '/products/12345' --expect 404 '/products/missing' --expect 503 '/search?bad=1'`）：
+
+```text
+=== http://localhost:3000/products/12345 ===
+  -> 301 http://localhost:3000/products/12345/ (30ms)
+  [OK] redirect hops: 1
+  [OK] final HTTP status: 200 (expected 200, 3ms)
+  [OK] title: Example Product
+  robots: (none) | H1: 1 | hreflang: 0 | JSON-LD: 0
+  canonical: http://localhost:3000/products/12345/
+  [OK] canonical matches final URL verbatim (normalized)
+
+=== http://localhost:3000/products/missing (expect HTTP 404) ===
+  [OK] redirect hops: 0
+  [OK] final HTTP status: 404 (expected 404, 1ms)
+  [OK] 4xx indexability guard present (<meta name="robots">=noindex, follow)
+
+=== http://localhost:3000/search?bad=1 (expect HTTP 503) ===
+  [OK] redirect hops: 0
+  [OK] final HTTP status: 503 (expected 503, 1ms)
+  [OK] 503 Retry-After header: 120
+
+Completed (4 HTTP requests)
+```
+
 `check-seo-url.mjs`（零外部依賴，Node.js 18+）自動檢查：
 - 轉址跳數、永久（`301`/`308`）與臨時（`302`/`303`/`307`）區分、轉址迴圈保護，以及轉址落點是否直接就是 canonical
 - 最終 HTTP 狀態碼、TTFB（ms）與單次請求逾時保護（`AbortSignal.timeout`）
