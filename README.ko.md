@@ -32,10 +32,10 @@
 ## 핵심 거버넌스 모듈
 
 1. **통일된 4계층 분류(`edge` / `be` / `fe` / `data`)**: 수정 전 출력 계층을 먼저 식별합니다. 다른 레포 책임은 기본적으로 협업 핸드오프로 작성하며, 긴급 임시 패치는 담당 계층·티켓·제거 조건을 명시한 경우에만 허용합니다.
-2. **URL·Canonical·리다이렉트 정합성 프로토콜**: 변경 전 실제 색인 현황(GSC/`site:`)을 먼저 확인하고, 페이지당 단일 canonical(`canonical -> 200 -> self-canonical`, 정규화 후 문자 단위 일치)과 1홉 영구 리다이렉트(`301`/`308`)를 유지하며 9개 연동 영역(canonical, 리다이렉트, SPA 링크, `localStorage`, 백엔드 URL, 사이트맵, Gateway 프리픽스, `robots.txt`, 애널리틱스/E2E URL)을 함께 점검합니다.
+2. **URL·Canonical·리다이렉트 정합성 프로토콜**: 변경 전 실제 색인 현황(GSC/`site:`)을 먼저 확인하고, 페이지당 단일 canonical(`canonical -> 200 -> self-canonical`, 정규화 후 문자 단위 일치)과 1홉 영구 리다이렉트(`301`/`308`, HSTS preload의 동일 호스트 HTTPS 승격은 예외)를 유지하며 9개 연동 영역(canonical, 리다이렉트, SPA 링크, `localStorage`, 백엔드 URL, 사이트맵, Gateway 프리픽스, `robots.txt`, 애널리틱스/E2E URL)을 함께 점검합니다.
 3. **계층 간 크롤링·캐시·속도 제한 위험 관리**: `robots.txt`(`edge`)와 `noindex`(`fe`) 충돌, 렌더링용 JS/CSS 자산 차단, WAF 소프트-200 챌린지, 크롤러 `429` 제한, CDN 오류 캐싱/`Vary`, 사용자 입력 검색어 페이지의 `noindex` 기준을 점검합니다.
-4. **배포 안전성과 HTTP 상태 코드 규율**: 확정된 부재/잘못된 요청(`400`/`404`/`410`)은 `404`/`410`(홈페이지 메타를 상속하지 않는 `noindex` 빈 화면)으로 응답하고, 타임아웃·속도 제한·인증/WAF 차단·서버 오류(`408`/`429`/`401`/`403`/`5xx`)는 단기 **`503` + `Retry-After`**로 응답해 대량 색인 삭제를 방지합니다.
-5. **의사결정 잠금·Supersede 절차·변경 출처 기록**: 잠긴 트레이드오프를 임의로 되돌리지 않고 공식 supersede 절차로 갱신하며, 모든 SEO 커밋/PR에 요청자와 근거를 남깁니다.
+4. **배포 안전성과 HTTP 상태 코드 규율**: 세 가지 경우를 구분합니다. 확정된 부재 리소스(`404`/`410`, 공개 페이지의 잘못된 ID도 `404`, 빈 화면에 홈페이지나 미완성 메타를 넣지 않음), 방문자 본인의 미인증·권한 부족·속도 제한(`401`/`403`/`429`와 해당 헤더를 유지하고 `503`으로 바꾸지 않음), SSR 서비스 자체의 업스트림 장애(`408`/`5xx`/타임아웃 또는 내부 `401`/`403`/`429`)는 핵심 콘텐츠를 불러올 수 없을 때만 단기 **`503` + `Retry-After`**로 응답하고, 부가 모듈만 실패하면 해당 모듈 없이 `200`을 유지해 대량 색인 삭제를 방지합니다.
+5. **의사결정 잠금·Supersede 절차·변경 출처 기록**: 잠긴 트레이드오프를 임의로 되돌리지 않고 공식 supersede 절차로 갱신하며, 크롤러가 보는 동작을 바꾸는 PR/MR에 요청자와 근거를 남깁니다.
 6. **외부 감사 4단계 트리아지 및 4중 검증 관문**: 미병합 브랜치/MR 사전 확인, 계층화 샘플링(데이터 풍부 + 데이터 부족 + 무효 ID), 원본 HTTP/SSR 검증, `file:line @ commit` 형식의 코드 위치 검증(미확인 시 `unlocated`), 템플릿 결함과 데이터 커버리지(`M/N`) 분리를 강제합니다.
 
 ---
@@ -96,13 +96,13 @@ node --test scripts/check-seo-url.test.mjs
 ```
 
 `check-seo-url.mjs`(외부 의존성 없음, Node.js 18+) 자동 검증 항목:
-- 리다이렉트 홉 수, 영구(`301`/`308`) vs 임시(`302`/`303`/`307`), 루프 보호, 리다이렉트 최종 URL의 canonical 일치 여부
+- 리다이렉트 홉 수(추가 홉은 경고, `STRICT_REDIRECT_HOPS=1`이면 실패), 영구(`301`/`308`) vs 임시(`302`/`303`/`307`), 루프 보호, 리다이렉트 최종 URL의 canonical 일치 여부
 - 최종 HTTP 상태 코드, TTFB(ms), 요청별 타임아웃(`AbortSignal.timeout`)
-- `--expect 404` / `--expect 503` 기대 상태 검증(4xx 홈페이지 `og:url`·`Organization`/`WebSite` JSON-LD 유출 검사, 503 `Retry-After` 확인)
+- `--expect 404` / `--expect 503` 기대 상태 검증(4xx 홈페이지 `og:url` 유출은 실패, 4xx의 `Organization`/`WebSite` JSON-LD와 `Retry-After` 없는 503은 경고)
 - `<head>` 범위로 한정된 `<link rel="canonical">` 및 `<title>` 검증(`<body>` 내 인라인 SVG `<title>`이나 잘못된 canonical 무시), HTML vs HTTP `Link` 헤더 canonical 충돌, `CANONICAL_ORIGIN` 검증(canonical/`og:url`은 엄격 비교, JSON-LD `url`은 테스트/로컬 환경 오리진 유출만 탐지), canonical ↔ 리다이렉트 루프, 보조 시그널 `rel="next"` 자기 참조(참고: Google은 `rel="next"`를 더 이상 사용하지 않으며 타 검색 엔진용으로 유지)
 - `<meta name="robots">`, `<meta name="googlebot">`, HTTP `X-Robots-Tag`의 정확한 지시어 파싱(`max-image-preview:none` 오탐 없이 `noindex`와 `none` 감지, `EXPECT_INDEXABLE=1` 시 오류 처리)
 - 중복 meta description, 주석·`<template>` 제외 `H1` 개수, JSON-LD 구문 및 `"null"`/`"undefined"`/`"Invalid Date"`/미래 `dateModified` 경고
-- 안전 가드레일: 기본 localhost만 허용, 바이패스 헤더는 `!bypass`/`REQUIRE_BYPASS_HOSTS` 호스트에만 전송(`DENY_HOSTS`에는 절대 미전송), `DENY_HOSTS` 프로덕션 차단(`ALLOW_PRODUCTION_SINGLE_URL=1`로 단일 URL 수동 확인만 예외), 비로컬 환경에서 위조 `Googlebot`/`Bingbot` UA 거부, 비로컬 요청 간격 제한, `HONEYPOT_MARKER`·WAF 챌린지 헤더·예기치 않은 비로컬 `403`/`429` 발생 시 즉시 중단
+- 안전 가드레일: 기본 localhost만 허용, 바이패스 헤더는 `!bypass`/`REQUIRE_BYPASS_HOSTS` 호스트에만 전송(`DENY_HOSTS`에는 절대 미전송), `DENY_HOSTS` 프로덕션 차단(`ALLOW_PRODUCTION_SAMPLE=<n>`으로 승인된 소량 샘플만 예외, 최대 10개 URL·간격 항상 적용), 비로컬 환경에서 크롤러 UA 거부(직접 관리하는 스테이징은 `ALLOW_CRAWLER_UA_HOSTS`로 명시적 허용 가능), 비로컬 요청 간격 제한, `HONEYPOT_MARKER`·WAF 챌린지 헤더·예기치 않은 비로컬 `403`/`429` 발생 시 즉시 중단
 
 ---
 

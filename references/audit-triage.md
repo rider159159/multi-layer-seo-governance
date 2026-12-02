@@ -6,7 +6,7 @@ External reports typically describe *surface symptoms on rendered pages* and rou
 
 ## Stage 1 — Confirm Scope & Stratified Sampling
 
-Ask the user for scope before fetching any pages:
+Confirm scope before fetching any pages (a request that already names its URLs is **Targeted URLs** mode—proceed):
 
 | Mode | Meaning | When to Use |
 | --- | --- | --- |
@@ -16,11 +16,11 @@ Ask the user for scope before fetching any pages:
 
 **Never take "crawl the whole site" literally** on large sites (10k–10M+ URLs). Explicitly confirm that you are switching to stratified sampling and state the exact sample size `N`.
 
-**Sampling rule:** For each detail page type, include at least **one data-rich entity**, **one data-sparse entity** (missing image/logo, description, or optional fields), and **one invalid/expired ID** (verify with `--expect 404` / `--expect 410` in the checker). Fallback defects, soft-404s, and thumbnail hijacking rarely appear on flagship pages alone.
+**Sampling rule (stratified and deep-sample modes):** For each detail page type, include at least **one data-rich entity**, **one data-sparse entity** (missing image/logo, description, or optional fields), and **one invalid/expired ID** (verify with `--expect 404` / `--expect 410` in the checker). Fallback defects, soft-404s, and thumbnail hijacking rarely appear on flagship pages alone.
 
 ## Stage 2 — Capture Crawler-Perspective HTTP & Raw HTML
 
-**Never use hydrated browser DOM as primary SEO evidence.** Comparing raw SSR HTML against rendered browser DOM is also how you uncover CSR-only links, missing body content, or broken hydration.
+**Raw HTTP is the primary evidence for status codes, redirects, headers, and `<head>` signals**—hydrated browser DOM hides them. Render-dependent signals (thumbnail candidates, JS-injected structured data, lazy-loaded content) need the rendered DOM too, and diffing the two uncovers CSR-only links, missing body content, or broken hydration.
 
 1. Run `scripts/check-seo-url.mjs` first (with `CANONICAL_ORIGIN`, `DENY_HOSTS`, and `ALLOWED_HOSTS` configured from the ownership map) to capture:
    - Redirect hop count, `301`/`308` vs. temporary redirects, and whether redirects land directly on canonical
@@ -28,7 +28,8 @@ Ask the user for scope before fetching any pages:
    - Duplicate `<head>` canonicals/titles, `CANONICAL_ORIGIN` leaks, exact `robots`/`googlebot` directive parsing (`noindex` & `none`, without false-flagging `max-image-preview:none`), `H1` count, JSON-LD syntax + `"null"`/`"undefined"`/`"Invalid Date"` warnings, and secondary `rel="next"` loops
 2. When inspecting deeper signals (SSR vs. CSR diffs, `robots.txt` asset rules, `<a href>` vs. JS-only nav, CDN `Vary`, CMS placeholder leaks):
    - Fetch from **localhost** or an **allowlisted staging host** using the required bypass header and request pacing (`>= 1.5–2s` between requests).
-   - **Never run automated loops against production**, and **never spoof a `Googlebot`/`Bingbot` User-Agent against non-local hosts** (common WAFs verify reverse DNS and may return `403` or block the office IP; `check-seo-url.mjs` enforces this automatically). If a single manual production check is explicitly required, run one URL only with `ALLOW_PRODUCTION_SINGLE_URL=1` and a normal browser UA (bypass headers are never sent to `DENY_HOSTS`).
+   - **Keep production checks to a small, paced, user-approved sample.** Edge-only behavior (CDN rules, WAF, gateway prefixes) often exists nowhere else, so once the user approves, run about one URL per page type—at most 10—with `ALLOW_PRODUCTION_SAMPLE=<n>` and a normal browser UA. The checker paces those requests and never sends bypass headers to `DENY_HOSTS`.
+   - **Send crawler User-Agents only to staging hosts you control** (listed in both `ALLOWED_HOSTS` and `ALLOW_CRAWLER_UA_HOSTS`) when testing UA-dependent behavior. Production WAFs verify reverse DNS and may return `403` or block the source IP, so the checker refuses crawler UAs everywhere else.
    - Store captured raw HTML/headers in a scratch directory outside the repo.
 
 ## Stage 3 — Check Existing Work, Trace to Code & Assign 4-Layer Attribution
@@ -79,6 +80,6 @@ Do not deliver findings or open tickets until all four gates pass (when using su
 ```
 
 Severity guide:
-- **High:** Blocks indexing (`noindex`/`none`/`X-Robots-Tag` leak, `robots.txt` blocking pages or rendering assets), breaks canonical↔redirect invariant, duplicate/conflicting canonicals, invalidates JSON-LD parsing, serves `200` on soft-404/error UIs, blanket-maps all backend `4xx` (including SSR internal `401`/`403`/`429` or `408`) to `404`, masks genuine visitor `401`/`403`/`429` as `503`/`404`, or serves `404` on upstream outages.
+- **High:** Blocks indexing (`noindex`/`none`/`X-Robots-Tag` leak, `robots.txt` blocking pages or rendering assets), breaks canonical↔redirect invariant, duplicate/conflicting canonicals, invalidates JSON-LD parsing, serves `200` on soft-404/error UIs, blanket-maps all backend `4xx` (including SSR internal `401`/`403`/`429` or `408`) to `404`, masks genuine visitor `401`/`403`/`429` as `503`, emits `noindex` because a secondary module failed, or serves `404` on upstream outages. (`403` answered as `404` to hide a restricted resource is a security choice, not a finding.)
 - **Medium:** Causes avoidable redirect hops, redirect landing on non-canonical URL, crawl-budget waste (spam/unbounded queries, bot `429`), snippet/thumbnail pollution, inconsistent URL encoding/ordering, elevated SSR TTFB, or non-fatal schema mismatches (e.g., `"null"`/`"Invalid Date"`).
 - **Low:** Semantic polish, secondary signals (e.g., `rel="next"`), or maintainability improvements with negligible crawler impact.

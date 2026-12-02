@@ -25,10 +25,10 @@ This skill encodes **4-layer ownership governance, pre-change blast-radius check
 ## Core Governance Modules
 
 1. **Unified 4-Layer Taxonomy (`edge` / `be` / `fe` / `data`):** Map which layer owns each signal before editing; write cross-team handoffs by default, and allow temporary cross-layer workarounds only with a documented ticket and removal condition.
-2. **URL, Canonical, Redirect & Migration Integrity:** Verify live index reality first, enforce a single canonical source per page (`canonical -> 200 -> self-canonical`, verbatim-consistent after URL normalization), ensure permanent redirects (`301`/`308`) land directly on canonical in one hop, and sync all 9 coupled surfaces (canonicals, redirects, SPA links, `localStorage`, backend URLs, sitemaps, gateway prefixes, `robots.txt`, and analytics/E2E URLs).
+2. **URL, Canonical, Redirect & Migration Integrity:** Verify live index reality first, enforce a single canonical source per page (`canonical -> 200 -> self-canonical`, verbatim-consistent after URL normalization), ensure permanent redirects (`301`/`308`) land directly on canonical in one hop (HSTS-preload same-host HTTPS upgrade excepted), and walk all 9 coupled surfaces (canonicals, redirects, SPA links, `localStorage`, backend URLs, sitemaps, gateway prefixes, `robots.txt`, and analytics/E2E URLs).
 3. **Cross-Layer Crawlability, Caching & Rate-Limit Hazards:** Guard `robots.txt` (`edge`) vs. `noindex` (`fe`) contradictions, blocked JS/CSS rendering assets, WAF soft-200 challenges, bot `429` throttling, CDN error caching / `Vary`, and user-input query pages returning `200` + self-canonical.
-4. **Release Safety & Status Discipline:** Separate confirmed missing/invalid requests (`400`/`404`/`410` → `404`/`410` with clean `noindex` empty state) from upstream timeouts, rate limits, auth/WAF errors, and `5xx` (`408`/`429`/`401`/`403`/`5xx` → short-term `503` + `Retry-After`).
-5. **Decision Locks, Supersede Workflow & Provenance:** Never silently undo locked cross-team trade-offs; follow a formal supersede workflow when specs legitimately change, and document requester + basis in every SEO commit/PR.
+4. **Release Safety & Status Discipline:** Separate three cases: confirmed missing resources (`404`/`410`, or malformed public entity IDs → `404`, with an empty state free of homepage or half-built metadata); the visitor's own auth or rate limits (stay `401`/`403`/`429` with their headers—never a `503`); and the SSR service's own upstream failures on a valid request (`408`/`5xx`/timeouts or internal `401`/`403`/`429` → short-term `503` + `Retry-After` when the primary content cannot load, `200` without the module when only a secondary one fails).
+5. **Decision Locks, Supersede Workflow & Provenance:** Never silently undo locked cross-team trade-offs; follow a formal supersede workflow when specs legitimately change, and document requester + basis in the PR/MR of every crawler-visible change.
 6. **External Audit Triage & 4-Gate Verification:** Check unmerged branches/MRs first, use stratified sampling (data-rich + data-sparse + invalid ID), verify raw HTTP/SSR responses, pin code citations to `file:line @ commit` (`unlocated` over guessing), and separate template defects from data-coverage ratios (`M/N`).
 
 ---
@@ -126,13 +126,13 @@ Completed (4 HTTP requests)
 ```
 
 What `check-seo-url.mjs` verifies automatically (zero dependencies, Node.js 18+):
-- Redirect hops, permanent (`301`/`308`) vs. temporary (`302`/`303`/`307`), redirect-loop protection, and ensuring redirects land directly on canonical
+- Redirect hops (extra hops are warnings; `STRICT_REDIRECT_HOPS=1` fails them), permanent (`301`/`308`) vs. temporary (`302`/`303`/`307`), redirect-loop protection, and ensuring redirects land directly on canonical
 - Final HTTP status, TTFB (`ms`), and per-request timeout (`AbortSignal.timeout`)
-- Non-200 assertions via `--expect 404` / `--expect 503` (4xx homepage `og:url` & `Organization`/`WebSite` JSON-LD leak detection; 503 `Retry-After` presence)
+- Non-200 assertions via `--expect 404` / `--expect 503` (a 4xx homepage `og:url` leak fails; `Organization`/`WebSite` JSON-LD on a 4xx and a `503` without `Retry-After` are warnings)
 - `<head>`-scoped `<link rel="canonical">` & `<title>` (ignoring inline SVG `<title>` or stray canonicals in `<body>`), HTML vs. HTTP `Link` header canonical conflicts, `CANONICAL_ORIGIN` leak checks (strict on canonical/`og:url`; environment-origin leak check on JSON-LD `url`), canonical↔redirect loops, and secondary `rel="next"` self-loops (Google no longer uses `rel="next"`, kept for other crawlers)
 - Exact robots directive parsing across `<meta name="robots">`, `<meta name="googlebot">`, and HTTP `X-Robots-Tag` (catches `noindex` and `none` without false-flagging `max-image-preview:none`; upgradeable to failure with `EXPECT_INDEXABLE=1`)
 - Duplicate meta description, `H1` count (ignoring comments and `<template>`), and JSON-LD syntax + `"null"`/`"undefined"`/`"Invalid Date"`/future `dateModified` warnings
-- Safety guardrails: localhost-only by default, mandatory bypass headers sent **only** to `!bypass`/`REQUIRE_BYPASS_HOSTS` (never `DENY_HOSTS`), `DENY_HOSTS` production lock (single-URL manual override only via `ALLOW_PRODUCTION_SINGLE_URL=1`), refusal of spoofed `Googlebot`/`Bingbot` User-Agents on non-local hosts, non-local pacing, and immediate batch abort on `HONEYPOT_MARKER`, WAF challenge headers, or unexpected non-local `403`/`429`
+- Safety guardrails: localhost-only by default, mandatory bypass headers sent **only** to `!bypass`/`REQUIRE_BYPASS_HOSTS` (never `DENY_HOSTS`), `DENY_HOSTS` production lock (only a small user-approved sample via `ALLOW_PRODUCTION_SAMPLE=<n>`, max 10 URLs, always paced), refusal of crawler User-Agents on non-local hosts (a staging host you control can opt in via `ALLOW_CRAWLER_UA_HOSTS`), non-local pacing, and immediate batch abort on `HONEYPOT_MARKER`, WAF challenge headers, or unexpected non-local `403`/`429`
 
 ---
 

@@ -32,10 +32,10 @@
 ## 核心治理模組
 
 1. **統一四層歸屬分類（`edge`／`be`／`fe`／`data`）**：動手前先確認訊號產出層；預設寫跨團隊交辦規格，僅在正在發生 SEO 損害時允許加暫時補丁，且必須記錄永久負責層、交辦單與拆除條件。
-2. **網址、Canonical、轉址與改版防呆**：先查實際收錄現況（GSC／`site:`）、每頁只用單一 canonical 來源（`canonical → 200 → self-canonical`，正規化後逐字一致）、永久轉址（`301`/`308`）一跳直達 canonical，並同步盤點 9 個連動面（canonical、轉址、SPA 站內連結、`localStorage`、後端網址、Sitemap、Gateway 前綴、`robots.txt`、分析工具與 E2E 網址）。
+2. **網址、Canonical、轉址與改版防呆**：先查實際收錄現況（GSC／`site:`）、每頁只用單一 canonical 來源（`canonical → 200 → self-canonical`，正規化後逐字一致）、永久轉址（`301`/`308`）一跳直達 canonical（HSTS preload 的同網域 HTTPS 升級除外），並同步盤點 9 個連動面（canonical、轉址、SPA 站內連結、`localStorage`、後端網址、Sitemap、Gateway 前綴、`robots.txt`、分析工具與 E2E 網址）。
 3. **跨層可爬取性、快取與限流雷區**：聚焦跨層接縫問題——`robots.txt`（`edge`）與 `noindex`（`fe`）互斥、渲染所需 JS／CSS／API 被擋、WAF 對爬蟲回軟 200 驗證頁、Edge 限流對爬蟲回 `429`、CDN 快取錯誤頁／漏設 `Vary`，以及後端帶入使用者輸入字詞時的 `noindex` 規則。
-4. **發版安全與狀態碼紀律**：確認不存在或非法請求（`400`/`404`/`410`）回 `404`/`410`（搭配不繼承首頁 metadata 的 `noindex` 空頁）；逾時、限流、驗證／WAF 擋下與伺服器錯誤（`408`/`429`/`401`/`403`/`5xx`）回短期 **`503` ＋ `Retry-After`**（不一律轉 404，防止整批頁面被移除索引）。
-5. **決策鎖定、正式改版與來源紀錄**：不靜默改回已鎖定的跨部門取捨；規格正式調整時走 supersede 流程（先請需求方確認舊決策、更新鎖定表並連結前案），且每筆 SEO commit／PR 皆記錄需求方與依據。
+4. **發版安全與狀態碼紀律**：分三種情況處理：確認不存在的資源（`404`/`410`，公開頁的非法 ID 也回 `404`，空頁不帶首頁或半成品 metadata）；訪客自己沒登入、沒權限或被限流（維持 `401`/`403`/`429` 與對應 header，不包成 `503`）；SSR 服務自己打上游失敗（`408`/`5xx`/逾時，或內部的 `401`/`403`/`429`）時，主要內容拿不到才回短期 **`503` ＋ `Retry-After`**，只有次要區塊失敗就照常回 `200`、少顯示那一塊（不一律轉 404，防止整批頁面被移除索引）。
+5. **決策鎖定、正式改版與來源紀錄**：不靜默改回已鎖定的跨部門取捨；規格正式調整時走 supersede 流程（先請需求方確認舊決策、更新鎖定表並連結前案），且會改變爬蟲所見行為的 PR／MR 皆記錄需求方與依據。
 6. **外部稽核單 4 階段排查與 4 道關卡**：先查未合併分支／MR 避免重做、採分層抽樣（資料多＋資料少＋失效 ID）、驗原始 HTTP／SSR、程式碼引用釘選 `file:line @ commit`（找不到寫 `unlocated`），並區分模板層問題與資料覆蓋率（`M/N`）。
 
 ---
@@ -132,13 +132,13 @@ Completed (4 HTTP requests)
 ```
 
 `check-seo-url.mjs`（零外部依賴，Node.js 18+）自動檢查：
-- 轉址跳數、永久（`301`/`308`）與臨時（`302`/`303`/`307`）區分、轉址迴圈保護，以及轉址落點是否直接就是 canonical
+- 轉址跳數（多出的跳數只警告，`STRICT_REDIRECT_HOPS=1` 改判失敗）、永久（`301`/`308`）與臨時（`302`/`303`/`307`）區分、轉址迴圈保護，以及轉址落點是否直接就是 canonical
 - 最終 HTTP 狀態碼、TTFB（ms）與單次請求逾時保護（`AbortSignal.timeout`）
-- 支援 `--expect 404`／`--expect 503` 預期狀態驗證（4xx 檢查是否外洩首頁 `og:url` 與 `Organization`/`WebSite` JSON-LD；503 檢查 `Retry-After`）
+- 支援 `--expect 404`／`--expect 503` 預期狀態驗證（4xx 外洩首頁 `og:url` 判失敗；4xx 帶 `Organization`/`WebSite` JSON-LD、503 沒帶 `Retry-After` 只警告）
 - 僅檢查 `<head>` 內的 `<link rel="canonical">` 與 `<title>`（不誤算 `<body>` 內的 inline SVG `<title>` 或雜散 canonical）、HTML 與 HTTP `Link` header canonical 衝突、`CANONICAL_ORIGIN` 網域檢查（canonical／`og:url` 嚴格比對，JSON-LD `url` 僅抓測試／本機環境外洩）、canonical ↔ 轉址互指，以及次要訊號 `rel="next"` 自指檢查（註：Google 已不使用 `rel="next"`，保留供其他搜尋引擎參考）
 - 跨層索引訊號精確切分：同時彙整 `<meta name="robots">`、`<meta name="googlebot">` 與 HTTP `X-Robots-Tag`（準確抓 `noindex` 與 `none`，不誤判 `max-image-preview:none`；設 `EXPECT_INDEXABLE=1` 時直接視為失敗）
 - 重複 meta description、排除註解與 `<template>` 後的 `H1` 數量、JSON-LD 語法與 `"null"`／`"undefined"`／`"Invalid Date"`／未來 `dateModified` 警示
-- 安全護欄：預設僅允許 localhost、bypass header **只送**給標有 `!bypass`／`REQUIRE_BYPASS_HOSTS` 的主機（絕不送往 `DENY_HOSTS`）、`DENY_HOSTS` 鎖住正式站（僅允許 `ALLOW_PRODUCTION_SINGLE_URL=1` 單網址人工查驗）、非本機拒跑偽造 `Googlebot`/`Bingbot` UA、非本機節流，以及遇 `HONEYPOT_MARKER`、WAF challenge header 或非預期的非本機 `403`/`429` 立即整批中止
+- 安全護欄：預設僅允許 localhost、bypass header **只送**給標有 `!bypass`／`REQUIRE_BYPASS_HOSTS` 的主機（絕不送往 `DENY_HOSTS`）、`DENY_HOSTS` 鎖住正式站（僅允許 `ALLOW_PRODUCTION_SAMPLE=<n>` 經同意的小量抽樣，最多 10 個網址且強制間隔）、非本機拒跑爬蟲 UA（自家 staging 可用 `ALLOW_CRAWLER_UA_HOSTS` 明確開放）、非本機節流，以及遇 `HONEYPOT_MARKER`、WAF challenge header 或非預期的非本機 `403`/`429` 立即整批中止
 
 ---
 

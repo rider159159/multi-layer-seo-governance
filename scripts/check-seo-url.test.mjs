@@ -186,6 +186,11 @@ before(async () => {
         ),
       ],
       '/gone-clean': [404, {}, page('<meta name="robots" content="noindex, follow">')],
+      '/gone-sitewide-ld': [
+        404,
+        {},
+        page('<script type="application/ld+json">{"@type":"WebSite","name":"Example"}</script>'),
+      ],
       '/outage-no-retry': [503, {}, page('')],
       '/outage-with-retry': [503, { 'retry-after': '120' }, page('')],
       '/null-ld': [
@@ -278,6 +283,31 @@ describe('check-seo-url.mjs safety guardrails (offline + simulated remote)', () 
     assert.match(r.stderr, /Refusing denied\/production host/);
   });
 
+  it('allows a DENY_HOSTS batch up to ALLOW_PRODUCTION_SAMPLE, refuses a larger one, and rejects out-of-range values', async () => {
+    const env = { TREAT_LOOPBACK_AS_REMOTE: '1', DENY_HOSTS: '127.0.0.1' };
+
+    const startedAt = Date.now();
+    const within = await runChecker(['/log-headers', '/log-headers'], { ...env, ALLOW_PRODUCTION_SAMPLE: '2' });
+    assert.equal(within.code, 0, within.output);
+    assert.equal(requestedPaths.length, 2);
+    // REQUEST_GAP_MS=0 from the harness must not disable pacing against DENY_HOSTS.
+    assert.ok(Date.now() - startedAt >= 1400, 'production sample requests must stay paced');
+
+    const over = await runChecker(['/log-headers', '/log-headers', '/log-headers'], {
+      ...env,
+      ALLOW_PRODUCTION_SAMPLE: '2',
+    });
+    assert.equal(over.code, 2);
+    assert.match(over.stderr, /Refusing denied\/production host/);
+    assert.deepEqual(requestedPaths, []);
+
+    for (const bad of ['0x', '11', '-1', '1.5']) {
+      const r = await runChecker(['/log-headers'], { ...env, ALLOW_PRODUCTION_SAMPLE: bad });
+      assert.equal(r.code, 2, `Expected usage error for ALLOW_PRODUCTION_SAMPLE=${bad}`);
+      assert.match(r.stderr, /ALLOW_PRODUCTION_SAMPLE must be an integer from 1 to 10/);
+    }
+  });
+
   it('does NOT send bypass header to DENY_HOSTS single-URL mode or non-!bypass ALLOWED_HOSTS, and DOES send to !bypass host', async () => {
     const denySingle = await runChecker(['/log-headers'], {
       TREAT_LOOPBACK_AS_REMOTE: '1',
@@ -326,6 +356,39 @@ describe('check-seo-url.mjs safety guardrails (offline + simulated remote)', () 
       assert.match(r.stderr, /Refusing spoofed crawler User-Agent/);
       assert.deepEqual(requestedPaths, []);
     }
+  });
+
+  it('sends a crawler User-Agent only to hosts in both ALLOWED_HOSTS and ALLOW_CRAWLER_UA_HOSTS, never to DENY_HOSTS', async () => {
+    const ua = 'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)';
+
+    const optedIn = await runChecker(['/log-headers'], {
+      TREAT_LOOPBACK_AS_REMOTE: '1',
+      ALLOWED_HOSTS: '127.0.0.1',
+      ALLOW_CRAWLER_UA_HOSTS: '127.0.0.1',
+      USER_AGENT: ua,
+    });
+    assert.equal(optedIn.code, 0, optedIn.output);
+    assert.equal(lastSeenHeaders['user-agent'], ua);
+
+    const notAllowlisted = await runChecker(['/log-headers'], {
+      TREAT_LOOPBACK_AS_REMOTE: '1',
+      ALLOW_CRAWLER_UA_HOSTS: '127.0.0.1',
+      USER_AGENT: ua,
+    });
+    assert.equal(notAllowlisted.code, 2);
+    assert.match(notAllowlisted.stderr, /Refusing spoofed crawler User-Agent/);
+
+    const denied = await runChecker(['/log-headers'], {
+      TREAT_LOOPBACK_AS_REMOTE: '1',
+      ALLOWED_HOSTS: '127.0.0.1',
+      DENY_HOSTS: '127.0.0.1',
+      ALLOW_CRAWLER_UA_HOSTS: '127.0.0.1',
+      ALLOW_PRODUCTION_SAMPLE: '1',
+      USER_AGENT: ua,
+    });
+    assert.equal(denied.code, 2);
+    assert.match(denied.stderr, /Refusing spoofed crawler User-Agent/);
+    assert.deepEqual(requestedPaths, []);
   });
 
   it('allows IPv6 loopback http://[::1] as localhost by default', async () => {
@@ -427,7 +490,7 @@ describe('check-seo-url.mjs canonical, redirect, head-scoping & robots checks', 
 
     const goneImgOnly = await runChecker(['--expect', '404', '/gone-img-only']);
     assert.equal(goneImgOnly.code, 0);
-    assert.match(goneImgOnly.stdout, /\[WARN\] 4xx page has no noindex\/none directive/);
+    assert.match(goneImgOnly.stdout, /\[INFO\] 4xx page has no noindex\/none directive/);
     assert.doesNotMatch(goneImgOnly.stdout, /4xx indexability guard present/);
   });
 
@@ -528,22 +591,29 @@ describe('check-seo-url.mjs canonical, redirect, head-scoping & robots checks', 
 });
 
 describe('check-seo-url.mjs non-200 expectations, JSON-LD, body size & timeout', () => {
-  it('validates --expect 404 pages: flags homepage og:url & Organization leakage, passes clean 404', async () => {
+  it('validates --expect 404 pages: fails homepage og:url leak, only warns on Organization/WebSite JSON-LD, passes clean 404', async () => {
     const leaky = await runChecker(['--expect', '404', '/gone-leak']);
     assert.equal(leaky.code, 1);
     assert.match(leaky.stdout, /\[OK\] final HTTP status: 404/);
     assert.match(leaky.stdout, /\[NG\] 4xx page leaks homepage og:url/);
-    assert.match(leaky.stdout, /\[NG\] 4xx page leaks homepage JSON-LD/);
+    assert.match(leaky.stdout, /\[WARN\] 4xx page carries Organization JSON-LD/);
+
+    // Site-wide layout schema on a real 404 is harmless: warn, do not fail; missing noindex is informational.
+    const sitewide = await runChecker(['--expect', '404', '/gone-sitewide-ld']);
+    assert.equal(sitewide.code, 0, sitewide.output);
+    assert.match(sitewide.stdout, /\[WARN\] 4xx page carries WebSite JSON-LD/);
+    assert.match(sitewide.stdout, /\[INFO\] 4xx page has no noindex\/none directive/);
+    assert.doesNotMatch(sitewide.stdout, /\[NG\]/);
 
     const clean = await runChecker(['--expect=404', '/gone-clean']);
     assert.equal(clean.code, 0, clean.output);
     assert.match(clean.stdout, /\[OK\] 4xx indexability guard present/);
   });
 
-  it('validates --expect 503 pages: flags missing Retry-After, passes when Retry-After present', async () => {
+  it('validates --expect 503 pages: warns (not fails) on missing Retry-After, passes when Retry-After present', async () => {
     const missing = await runChecker(['--expect', '503', '/outage-no-retry']);
-    assert.equal(missing.code, 1);
-    assert.match(missing.stdout, /\[NG\] 503 Retry-After header: \(missing\)/);
+    assert.equal(missing.code, 0, missing.output);
+    assert.match(missing.stdout, /\[WARN\] 503 response has no Retry-After header/);
 
     const ok = await runChecker(['--expect', '503', '/outage-with-retry']);
     assert.equal(ok.code, 0, ok.output);
@@ -575,10 +645,14 @@ describe('check-seo-url.mjs non-200 expectations, JSON-LD, body size & timeout',
     assert.match(rateWarn.stdout, /\[WARN\] 429 response has no Retry-After header/);
   });
 
-  it('still flags non-HSTS 2-hop redirect chains as NG', async () => {
+  it('warns on non-HSTS 2-hop redirect chains and fails them with STRICT_REDIRECT_HOPS=1', async () => {
     const r = await runChecker(['/two-hop-non-hsts']);
-    assert.equal(r.code, 1);
-    assert.match(r.stdout, /\[NG\] redirect hops: 2/);
+    assert.equal(r.code, 0, r.output);
+    assert.match(r.stdout, /\[WARN\] redirect hops: 2/);
+
+    const strict = await runChecker(['/two-hop-non-hsts'], { STRICT_REDIRECT_HOPS: '1' });
+    assert.equal(strict.code, 1);
+    assert.match(strict.stdout, /\[NG\] redirect hops: 2/);
   });
 
   it('warns on JSON-LD null/undefined/Invalid Date and future dateModified, and fails invalid JSON', async () => {

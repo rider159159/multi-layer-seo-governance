@@ -32,10 +32,10 @@
 ## 核心治理模块
 
 1. **统一四层归属标签（`edge` / `be` / `fe` / `data`）**：改动前先确认信号产出层；默认输出跨团队交接规格，仅在 SEO 损害正在发生时允许临时补丁，且必须记录永久负责层、交接单与移除条件。
-2. **URL、Canonical、重定向与迁移防呆**：先查实际收录现状（GSC / `site:`）、每页只保留单一 canonical 来源（`canonical -> 200 -> self-canonical`，规范化后逐字一致）、永久重定向（`301`/`308`）一跳直达 canonical，并同步盘点 9 个联动面（canonical、重定向、SPA 站内链接、`localStorage`、后端 URL、Sitemap、Gateway 前缀、`robots.txt`、统计分析与 E2E 地址）。
+2. **URL、Canonical、重定向与迁移防呆**：先查实际收录现状（GSC / `site:`）、每页只保留单一 canonical 来源（`canonical -> 200 -> self-canonical`，规范化后逐字一致）、永久重定向（`301`/`308`）一跳直达 canonical（HSTS preload 的同域名 HTTPS 升级除外），并同步盘点 9 个联动面（canonical、重定向、SPA 站内链接、`localStorage`、后端 URL、Sitemap、Gateway 前缀、`robots.txt`、统计分析与 E2E 地址）。
 3. **跨层可抓取性、缓存与限流隐患**：聚焦跨层接缝——`robots.txt`（`edge`）与 `noindex`（`fe`）互斥、渲染所需 JS/CSS/API 被拦截、WAF 对爬虫返回软 200 验证页、Edge 限流对爬虫返回 `429`、CDN 缓存错误页或缺少 `Vary`，以及后端拼入用户输入词时的 `noindex` 规则。
-4. **发布安全与状态码纪律**：确认不存在或非法请求（`400`/`404`/`410`）返回 `404`/`410`（搭配不继承首页 metadata 的 `noindex` 空页）；超时、限流、鉴权/WAF 拦截与服务端错误（`408`/`429`/`401`/`403`/`5xx`）返回短期 **`503` + `Retry-After`**（不一律转 404，避免整批页面退索引）。
-5. **决策锁定、正式变更与溯源记录**：禁止静默改回已锁定的跨部门权衡；规格正式调整时走 supersede 流程，并在每次 SEO commit/PR 记录需求方与依据。
+4. **发布安全与状态码纪律**：分三种情况处理：确认不存在的资源（`404`/`410`，公开页面的非法 ID 也返回 `404`，空页不带首页或半成品 metadata）；访客自身未登录、无权限或被限流（保持 `401`/`403`/`429` 及对应响应头，不包装成 `503`）；SSR 服务自身请求上游失败（`408`/`5xx`/超时，或内部的 `401`/`403`/`429`）时，主要内容无法加载才返回短期 **`503` + `Retry-After`**，仅次要模块失败则照常返回 `200` 并省略该模块（不一律转 404，避免整批页面退索引）。
+5. **决策锁定、正式变更与溯源记录**：禁止静默改回已锁定的跨部门权衡；规格正式调整时走 supersede 流程，并在会改变爬虫可见行为的 PR/MR 中记录需求方与依据。
 6. **外部审计 4 阶段排查与 4 道关卡**：先查未合并分支/MR 避免重复劳动、采用分层抽样（数据全 + 数据缺 + 失效 ID）、以原始 HTTP/SSR 为准、代码引用锚定 `file:line @ commit`（找不到标 `unlocated`），并区分模板层问题与数据覆盖率（`M/N`）。
 
 ---
@@ -96,13 +96,13 @@ node --test scripts/check-seo-url.test.mjs
 ```
 
 `check-seo-url.mjs`（零外部依赖，Node.js 18+）自动检查：
-- 重定向跳数、永久（`301`/`308`）与临时（`302`/`303`/`307`）区分、重定向环保护，以及落点是否直接为 canonical
+- 重定向跳数（多出的跳数仅警告，`STRICT_REDIRECT_HOPS=1` 改判失败）、永久（`301`/`308`）与临时（`302`/`303`/`307`）区分、重定向环保护，以及落点是否直接为 canonical
 - 最终 HTTP 状态码、TTFB（ms）与单次请求超时保护（`AbortSignal.timeout`）
-- `--expect 404` / `--expect 503` 预期状态校验（4xx 检查首页 `og:url` 与 `Organization`/`WebSite` JSON-LD 泄漏；503 检查 `Retry-After`）
+- `--expect 404` / `--expect 503` 预期状态校验（4xx 泄漏首页 `og:url` 判失败；4xx 带 `Organization`/`WebSite` JSON-LD、503 缺少 `Retry-After` 仅警告）
 - 仅校验 `<head>` 中的 `<link rel="canonical">` 与 `<title>`（不误算 `<body>` 中的 inline SVG `<title>` 或多余 canonical）、HTML 与 HTTP `Link` header 冲突、`CANONICAL_ORIGIN` 校验（canonical/`og:url` 严格匹配，JSON-LD `url` 仅检出测试/本地环境域名泄漏）、canonical ↔ 重定向互指，以及次要信号 `rel="next"` 自指检查（注：Google 已不再使用 `rel="next"`，保留供其他引擎参考）
 - 跨层索引信号精确切分：同时汇总 `<meta name="robots">`、`<meta name="googlebot">` 与 HTTP `X-Robots-Tag`（识别 `noindex` 与 `none`，不会误判 `max-image-preview:none`；开启 `EXPECT_INDEXABLE=1` 直接判失败）
 - 重复 meta description、排除注释与 `<template>` 后的 `H1` 数量、JSON-LD 语法与 `"null"`/`"undefined"`/`"Invalid Date"`/未来 `dateModified` 警告
-- 安全护栏：默认仅允许 localhost、bypass header **仅发送**给标记 `!bypass`/`REQUIRE_BYPASS_HOSTS` 的主机（绝不发往 `DENY_HOSTS`）、`DENY_HOSTS` 锁定生产域名（仅允许 `ALLOW_PRODUCTION_SINGLE_URL=1` 单 URL 人工核查）、非本地拒绝伪造 `Googlebot`/`Bingbot` UA、非本地限速，以及命中 `HONEYPOT_MARKER`、WAF challenge 头或非预期非本地 `403`/`429` 时立即整批中止
+- 安全护栏：默认仅允许 localhost、bypass header **仅发送**给标记 `!bypass`/`REQUIRE_BYPASS_HOSTS` 的主机（绝不发往 `DENY_HOSTS`）、`DENY_HOSTS` 锁定生产域名（仅允许 `ALLOW_PRODUCTION_SAMPLE=<n>` 经批准的小量抽样，最多 10 个 URL 且强制间隔）、非本地拒绝爬虫 UA（自有 staging 可通过 `ALLOW_CRAWLER_UA_HOSTS` 显式放开）、非本地限速，以及命中 `HONEYPOT_MARKER`、WAF challenge 头或非预期非本地 `403`/`429` 时立即整批中止
 
 ---
 

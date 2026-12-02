@@ -32,10 +32,10 @@
 ## 主なガバナンス機能
 
 1. **統一 4 層オーナーシップ（`edge` / `be` / `fe` / `data`）**：実装前に出力元レイヤーを特定。別レイヤー起因の課題は原則ハンドオフ仕様として起票し、緊急時の一時パッチは担当レイヤー・チケット・撤去条件の明記を必須化。
-2. **URL・Canonical・リダイレクト整合性プロトコル**：変更前に実インデックス状況（GSC / `site:`）を確認し、1 ページ 1 ソースの canonical（`canonical -> 200 -> self-canonical`、正規化後の文字単位一致）と 1 ホップの恒久リダイレクト（`301`/`308`）を徹底。9 つの連動箇所（canonical、リダイレクト、SPA リンク、`localStorage`、バックエンド URL、サイトマップ、Gateway プレフィックス、`robots.txt`、計測／E2E URL）を一括点検。
+2. **URL・Canonical・リダイレクト整合性プロトコル**：変更前に実インデックス状況（GSC / `site:`）を確認し、1 ページ 1 ソースの canonical（`canonical -> 200 -> self-canonical`、正規化後の文字単位一致）と 1 ホップの恒久リダイレクト（`301`/`308`、HSTS preload の同一ホスト HTTPS 昇格は例外）を徹底。9 つの連動箇所（canonical、リダイレクト、SPA リンク、`localStorage`、バックエンド URL、サイトマップ、Gateway プレフィックス、`robots.txt`、計測／E2E URL）を一括点検。
 3. **レイヤー間のクロール・キャッシュ・レート制限対策**：`robots.txt`（`edge`）と `noindex`（`fe`）の矛盾、JS/CSS 描画資産のブロック、WAF のソフト 200 チャレンジ、クローラーへの `429` 制限、CDN のエラーキャッシュ／`Vary`、ユーザー入力クエリの `noindex` 制御を点検。
-4. **リリース安全と HTTP ステータス規律**：確定した不在／不正リクエスト（`400`/`404`/`410`）は `404`/`410`（トップページのメタ情報を継承しない `noindex` 空画面）、タイムアウト・レート制限・認証／WAF ブロック・サーバー障害（`408`/`429`/`401`/`403`/`5xx`）は短期的な **`503` + `Retry-After`** を返却し、誤った大量インデックス削除を防止。
-5. **意思決定ロック・Supersede 手順・変更経緯の記録**：ロック済みトレードオフの無断差し戻しを禁止し、仕様変更時は旧オーナー確認のうえ履歴を継承。すべての SEO コミット／PR に依頼元と根拠を明記。
+4. **リリース安全と HTTP ステータス規律**：3 つのケースを区別。確定した不在リソース（`404`/`410`、公開ページの不正 ID も `404`。空画面にトップページや未完成のメタ情報を出さない）、訪問者自身の未認証・権限不足・レート制限（`401`/`403`/`429` と対応ヘッダーを維持し、`503` に変換しない）、SSR サービス自身の上流障害（`408`/`5xx`/タイムアウト、内部の `401`/`403`/`429`）は、主要コンテンツを取得できない場合のみ短期的な **`503` + `Retry-After`**、副次モジュールだけの失敗なら `200` のままそのモジュールを省略し、誤った大量インデックス削除を防止。
+5. **意思決定ロック・Supersede 手順・変更経緯の記録**：ロック済みトレードオフの無断差し戻しを禁止し、仕様変更時は旧オーナー確認のうえ履歴を継承。クローラーに見える挙動を変える PR／MR に依頼元と根拠を明記。
 6. **外部 SEO 監査の 4 段階トリアージと 4 関門**：未マージブランチ／MR の事前確認、層化サンプリング（情報充実＋情報希薄＋無効 ID）、生 HTTP/SSR 検証、`file:line @ commit` 形式の実ファイル確認（不明時は `unlocated`）、テンプレート不具合とデータ網羅率（`M/N`）の分離を徹底。
 
 ---
@@ -96,13 +96,13 @@ node --test scripts/check-seo-url.test.mjs
 ```
 
 `check-seo-url.mjs`（外部依存なし、Node.js 18+）の主な検証項目：
-- リダイレクト回数、恒久（`301`/`308`）vs 一時（`302`/`303`/`307`）、ループ検知、着地先が canonical 自身であることの確認
+- リダイレクト回数（余分なホップは警告、`STRICT_REDIRECT_HOPS=1` で失敗扱い）、恒久（`301`/`308`）vs 一時（`302`/`303`/`307`）、ループ検知、着地先が canonical 自身であることの確認
 - 最終 HTTP ステータス、TTFB（ms）、リクエストタイムアウト制御（`AbortSignal.timeout`）
-- `--expect 404` / `--expect 503` 期待ステータス検証（4xx でのトップページ `og:url`・`Organization`/`WebSite` JSON-LD 漏洩チェック、503 での `Retry-After` 確認）
+- `--expect 404` / `--expect 503` 期待ステータス検証（4xx でのトップページ `og:url` 漏洩は失敗、4xx の `Organization`/`WebSite` JSON-LD と `Retry-After` のない 503 は警告）
 - `<head>` 内に限定した `<link rel="canonical">` と `<title>` 検証（`<body>` 内のインライン SVG `<title>` や誤配置 canonical を除外）、HTML と HTTP `Link` ヘッダーの canonical 衝突、`CANONICAL_ORIGIN` 検証（canonical・`og:url` は厳格一致、JSON-LD `url` は検証／ローカル環境オリジン漏洩のみ検出）、canonical ↔ リダイレクトループ、補助シグナルとしての `rel="next"` 自己ループ（注：Google は `rel="next"` を非使用、他検索エンジン向け）
 - `<meta name="robots">`・`<meta name="googlebot">`・HTTP `X-Robots-Tag` の厳密なディレクティブ解析（`max-image-preview:none` を誤検知せず `noindex`・`none` を検出、`EXPECT_INDEXABLE=1` でエラー化）
 - 重複 meta description、コメント・`<template>` 除外後の `H1` 数、JSON-LD 構文および `"null"`/`"undefined"`/`"Invalid Date"`／未来の `dateModified` 警告
-- 安全ガードレール：デフォルトは localhost のみ許可、バイパスヘッダーは `!bypass`／`REQUIRE_BYPASS_HOSTS` のホストに**のみ**送信（`DENY_HOSTS` には送信しない）、`DENY_HOSTS` による本番スキャン防止（`ALLOW_PRODUCTION_SINGLE_URL=1` で 1 URL 手動確認のみ許可）、非ローカル環境での偽装 `Googlebot`/`Bingbot` UA 拒否、非ローカル間隔制御、`HONEYPOT_MARKER`・WAF チャレンジヘッダー・想定外の非ローカル `403`/`429` での即時中断
+- 安全ガードレール：デフォルトは localhost のみ許可、バイパスヘッダーは `!bypass`／`REQUIRE_BYPASS_HOSTS` のホストに**のみ**送信（`DENY_HOSTS` には送信しない）、`DENY_HOSTS` による本番スキャン防止（`ALLOW_PRODUCTION_SAMPLE=<n>` で承認済みの少数サンプルのみ許可、最大 10 URL・間隔は常に強制）、非ローカル環境でのクローラー UA 拒否（自社ステージングは `ALLOW_CRAWLER_UA_HOSTS` で明示的に許可可能）、非ローカル間隔制御、`HONEYPOT_MARKER`・WAF チャレンジヘッダー・想定外の非ローカル `403`/`429` での即時中断
 
 ---
 

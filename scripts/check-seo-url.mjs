@@ -15,8 +15,9 @@
  *   4. Indexability signals across layers: `<meta name="robots">`,
  *      `<meta name="googlebot">`, and HTTP `X-Robots-Tag` (exact directive
  *      parsing so `max-image-preview:none` is never misread as `none`)
- *   5. 4xx / 503 assertions: 4xx homepage `og:url` & `Organization`/`WebSite`
- *      JSON-LD leakage checks; 503 `Retry-After` header presence
+ *   5. 4xx / 503 assertions: 4xx homepage `og:url` leak (NG) and
+ *      `Organization`/`WebSite` JSON-LD (WARN: fine when it is site-wide layout
+ *      schema); 503 `Retry-After` presence (WARN: RFC 9110 makes it optional)
  *   6. `<head>` `<title>` (ignoring inline SVG `<title>` in `<body>`),
  *      duplicate meta description, H1 count (excluding comments & `<template>`),
  *      JSON-LD syntax + `"null"`/`"undefined"`/`"Invalid Date"` / future
@@ -29,8 +30,11 @@
  *   - Bypass headers are ONLY sent to hosts explicitly in `REQUIRE_BYPASS_HOSTS`
  *     (or marked `!bypass`) and are NEVER sent to `DENY_HOSTS`.
  *   - `DENY_HOSTS` always refuses listed hosts (even if in `ALLOWED_HOSTS`),
- *     unless `ALLOW_PRODUCTION_SINGLE_URL=1` is set with exactly 1 input URL.
- *   - Refuses spoofed crawler User-Agents (Googlebot/Bingbot) on non-local hosts.
+ *     unless `ALLOW_PRODUCTION_SAMPLE=<n>` (1-10) is set and the batch has at
+ *     most <n> input URLs; those requests are always paced >= 1500ms apart.
+ *   - Refuses crawler User-Agents (Googlebot/Bingbot/...) on non-local hosts,
+ *     unless the host is in both `ALLOWED_HOSTS` and `ALLOW_CRAWLER_UA_HOSTS`
+ *     (never honoured for `DENY_HOSTS`).
  *   - Non-local 403/429 (unless expected), WAF challenge headers, or
  *     `HONEYPOT_MARKER` abort the batch immediately (exit 2).
  *
@@ -42,7 +46,10 @@
  *   ALLOWED_HOSTS                Comma-separated non-local hosts (append `!bypass` to require & send bypass header)
  *   REQUIRE_BYPASS_HOSTS         Comma-separated hosts that require & receive bypass headers
  *   DENY_HOSTS                   Comma-separated hosts always refused (e.g. production domain)
- *   ALLOW_PRODUCTION_SINGLE_URL  Set to `1` to allow exactly 1 URL against a DENY_HOSTS target
+ *   ALLOW_PRODUCTION_SAMPLE      Allow a batch of up to <n> URLs (1-10) against a DENY_HOSTS target
+ *   ALLOW_PRODUCTION_SINGLE_URL  Legacy alias for ALLOW_PRODUCTION_SAMPLE=1
+ *   ALLOW_CRAWLER_UA_HOSTS       Comma-separated ALLOWED_HOSTS staging hosts that may receive a crawler USER_AGENT
+ *   STRICT_REDIRECT_HOPS         Set to `1` to treat more than 1 redirect hop as NG instead of WARN
  *   CANONICAL_ORIGIN             Expected canonical origin (e.g. https://www.example.com)
  *   ALLOW_CROSS_ORIGIN_HREFLANG  Set to `1` to skip CANONICAL_ORIGIN check on hreflang URLs
  *   EXPECT_INDEXABLE             Set to `1` to treat noindex/none on 200 pages as NG instead of WARN
@@ -55,7 +62,7 @@
  *   MAX_BODY_WARN_BYTES          Large body warning threshold in bytes (default: 3000000)
  *   HONEYPOT_MARKER              Optional body substring triggering immediate abort
  *   CHALLENGE_HEADER_PATTERN     Optional regex matching response header names/values to abort on
- *   USER_AGENT                   Custom User-Agent header (crawler UAs refused on non-local hosts)
+ *   USER_AGENT                   Custom User-Agent header (crawler UAs need ALLOW_CRAWLER_UA_HOSTS on non-local hosts)
  *   TREAT_LOOPBACK_AS_REMOTE     Test-only: set to `1` to exercise non-local guardrails on 127.0.0.1
  */
 
@@ -102,7 +109,28 @@ const denyHosts = new Set(
     .map(normalizeHostname)
     .filter(Boolean),
 );
-const allowProdSingleUrl = process.env.ALLOW_PRODUCTION_SINGLE_URL === '1';
+const PRODUCTION_SAMPLE_CAP = 10;
+const PRODUCTION_MIN_GAP_MS = 1500;
+const prodSampleEnv = process.env.ALLOW_PRODUCTION_SAMPLE;
+const prodSampleLimit =
+  prodSampleEnv !== undefined && prodSampleEnv !== ''
+    ? Number(prodSampleEnv)
+    : process.env.ALLOW_PRODUCTION_SINGLE_URL === '1'
+      ? 1
+      : 0;
+if (!Number.isInteger(prodSampleLimit) || prodSampleLimit < 0 || prodSampleLimit > PRODUCTION_SAMPLE_CAP) {
+  console.error(
+    `Usage error: ALLOW_PRODUCTION_SAMPLE must be an integer from 1 to ${PRODUCTION_SAMPLE_CAP} (got "${prodSampleEnv}").`,
+  );
+  process.exit(2);
+}
+const crawlerUaHosts = new Set(
+  (process.env.ALLOW_CRAWLER_UA_HOSTS || '')
+    .split(',')
+    .map(normalizeHostname)
+    .filter(Boolean),
+);
+const strictRedirectHops = process.env.STRICT_REDIRECT_HOPS === '1';
 const expectedCanonicalOrigin = process.env.CANONICAL_ORIGIN
   ? new URL(process.env.CANONICAL_ORIGIN).origin
   : undefined;
@@ -189,15 +217,18 @@ function assertAllowed(url) {
   if (isLocalHost(host)) return;
 
   if (SPOOFED_CRAWLER_UA.test(userAgent)) {
-    throw new Error(
-      `Refusing spoofed crawler User-Agent ("${userAgent}") against non-local host "${url.origin}". Common WAFs verify reverse DNS and may block your IP.`,
-    );
+    const crawlerUaOptedIn = crawlerUaHosts.has(host) && allowedHosts.has(host) && !denyHosts.has(host);
+    if (!crawlerUaOptedIn) {
+      throw new Error(
+        `Refusing spoofed crawler User-Agent ("${userAgent}") against non-local host "${url.origin}". Common WAFs verify reverse DNS and may block your IP. To test UA-dependent behavior on a staging host you control, list it in both ALLOWED_HOSTS and ALLOW_CRAWLER_UA_HOSTS (never honoured for DENY_HOSTS).`,
+      );
+    }
   }
 
   if (denyHosts.has(host)) {
-    if (!allowProdSingleUrl || inputSpecs.length !== 1) {
+    if (prodSampleLimit === 0 || inputSpecs.length > prodSampleLimit) {
       throw new Error(
-        `Refusing denied/production host "${url.origin}". Automated scans of denied hosts are blocked (for a single manual check, pass 1 URL with ALLOW_PRODUCTION_SINGLE_URL=1).`,
+        `Refusing denied/production host "${url.origin}". Unapproved or oversized batches against denied hosts are blocked (for a small user-approved sample, pass at most <n> URLs with ALLOW_PRODUCTION_SAMPLE=<n>, max ${PRODUCTION_SAMPLE_CAP}).`,
       );
     }
     return;
@@ -237,8 +268,12 @@ function detectChallengeHeader(headers) {
 
 async function fetchOnce(url, expectedStatus = 200) {
   assertAllowed(url);
-  if (requestCount > 0 && !isLocalHost(url.hostname) && requestGapMs > 0) {
-    await sleep(requestGapMs);
+  if (requestCount > 0 && !isLocalHost(url.hostname)) {
+    // Production (DENY_HOSTS) samples are always paced, whatever REQUEST_GAP_MS says.
+    const gapMs = denyHosts.has(normalizeHostname(url.hostname))
+      ? Math.max(requestGapMs, PRODUCTION_MIN_GAP_MS)
+      : requestGapMs;
+    if (gapMs > 0) await sleep(gapMs);
   }
   requestCount += 1;
 
@@ -602,12 +637,14 @@ async function checkUrl({ target, expectedStatus }) {
   }
 
   const hstsTwoHop = isHstsTwoHopUpgrade(page.hops);
-  report(
-    page.hops.length <= 1 || hstsTwoHop,
-    hstsTwoHop
-      ? 'redirect hops: 2 (same-host HTTP->HTTPS HSTS upgrade + canonical hop)'
-      : `redirect hops: ${page.hops.length}`,
-  );
+  if (hstsTwoHop) {
+    report(true, 'redirect hops: 2 (same-host HTTP->HTTPS HSTS upgrade + canonical hop)');
+  } else if (page.hops.length <= 1 || strictRedirectHops) {
+    report(page.hops.length <= 1, `redirect hops: ${page.hops.length}`);
+  } else {
+    // Extra hops cost crawl budget but do not break indexing (crawlers follow several).
+    warn(`redirect hops: ${page.hops.length} (avoidable extra hop; set STRICT_REDIRECT_HOPS=1 to fail)`);
+  }
   const tempHops = page.hops.filter((hop) => TEMPORARY_REDIRECTS.has(hop.status));
   if (tempHops.length > 0) {
     warn(
@@ -648,7 +685,12 @@ async function checkUrl({ target, expectedStatus }) {
 
   // Non-200 dedicated validation paths (401 / 403 / 429 / 4xx / 503)
   if (expectedStatus === 503) {
-    report(Boolean(page.retryAfter), `503 Retry-After header: ${page.retryAfter ?? '(missing)'}`);
+    if (page.status !== expectedStatus) return;
+    if (page.retryAfter) {
+      report(true, `503 Retry-After header: ${page.retryAfter}`);
+    } else {
+      warn('503 response has no Retry-After header (optional per RFC 9110, recommended for crawlers)');
+    }
     return;
   }
   if (expectedStatus === 401) {
@@ -675,7 +717,8 @@ async function checkUrl({ target, expectedStatus }) {
   if (expectedStatus >= 400 && expectedStatus < 500) {
     if (page.status !== expectedStatus) return;
     if (blockingSignals.length === 0) {
-      warn('4xx page has no noindex/none directive in meta robots or X-Robots-Tag');
+      // Informational: crawlers already drop 4xx content; noindex only guards a future 200 regression.
+      console.log('  [INFO] 4xx page has no noindex/none directive (optional safeguard against soft-404 regressions)');
     } else {
       report(true, `4xx indexability guard present (${blockingSignals.join('; ')})`);
     }
@@ -691,7 +734,9 @@ async function checkUrl({ target, expectedStatus }) {
     }
     const leakedTypes = [...head.ldJsonFindings.types].filter((t) => t === 'Organization' || t === 'WebSite');
     if (leakedTypes.length > 0) {
-      report(false, `4xx page leaks homepage JSON-LD (@type: ${leakedTypes.join(', ')})`);
+      warn(
+        `4xx page carries ${leakedTypes.join(', ')} JSON-LD (fine for site-wide layout schema; fix if it is homepage or entity fallback data)`,
+      );
     }
     return;
   }

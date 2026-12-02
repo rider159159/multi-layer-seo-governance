@@ -10,7 +10,7 @@ Use the single 4-layer taxonomy throughout: **`edge`** (CDN, Gateway, Nginx, WAF
 | --- | --- | --- | --- |
 | Route split (new SSR app vs. legacy host) | `edge` | `<infra-repo>/gateway/*.yaml` | Watch regex prefixes (`(/.*)?`) shadowing static/legacy paths |
 | HTTPS, apex→www, trailing-slash `301`/`308` | `edge` or `fe` (pick **one**) | `<nginx-or-middleware>` | Avoid duplicate redirects; remember SPA links bypass `edge` |
-| CDN caching, `Vary`, `X-Robots-Tag`, `Link` headers | `edge` | `<cdn-or-ingress-config>` | Confirm 5xx/empty shells are never cached and prod never inherits `noindex` |
+| CDN caching, `Vary`, `X-Robots-Tag`, `Link` headers | `edge` | `<cdn-or-ingress-config>` | Confirm 5xx/empty shells are cached only under a documented short-TTL / `stale-if-error` policy and prod never inherits `noindex` |
 | `robots.txt` and XML sitemaps | `edge` | `<path-or-job>` | Confirm JS/CSS assets are allowed and sitemap URLs match canonical format |
 | Listing / search dynamic meta & JSON-LD | `be` | `<backend-repo>` | Note any `fe` post-processing (e.g., canonical parameter filtering) |
 | Editorial title / description templates | `data` | `<cms-api>` + `<var-replacer>` | List supported template variables and fallback chain |
@@ -24,7 +24,7 @@ Use the single 4-layer taxonomy throughout: **`edge`** (CDN, Gateway, Nginx, WAF
 | --- | --- | --- | --- |
 | Detail pages (e.g., `/products/:id/`) | Trailing slash: Yes / No | Single-hop `301`/`308` via `<layer>` | `index, follow` (missing → `404`/`410` + `noindex`) |
 | Search / faceted listing pages | Trailing slash: Yes / No; stripped params: `<sort, utm, ...>` | Single-hop `301`/`308` via `<middleware>` | Define when multi-filter or user-input keyword URLs become `noindex` |
-| Empty / error states | Omitted or self | Missing resources (`404`/`410`) or malformed public SSR entity IDs (`400`) → `404`/`410` (keep `400` for genuine malformed client/API requests); genuine visitor auth/rate-limit → preserve `401`/`403`/`429` + headers (`WWW-Authenticate` / `Retry-After`); SSR service's own upstream credential/dependency failures (`408`/`5xx`/timeout or internal S2S `401`/`403`/`429` on valid public requests) → `503` + `Retry-After` | `noindex, follow` on `404`/`410` empty views (no homepage metadata fallback) |
+| Empty / error states | Omitted or self | Missing resources (`404`/`410`) or malformed public SSR entity IDs (`400`) → `404`/`410` (keep `400` for genuine malformed client/API requests); genuine visitor auth/rate-limit → stay `4xx` + headers (`WWW-Authenticate` / `Retry-After`; `403`→`404` to hide existence only as a Section 4 locked decision); SSR service's own upstream credential/dependency failures (`408`/`5xx`/timeout or internal S2S `401`/`403`/`429` on valid public requests) → `503` + `Retry-After` when primary content cannot load, `200` without the module when only a secondary one fails | No homepage or placeholder metadata on `404`/`410` empty views (`noindex, follow` optional); never `noindex` for a transient failure |
 
 Known verbatim mismatches still pending cleanup (if any):
 - Encoding differences (e.g., `,` vs. `%2C`): `<status>`
@@ -65,7 +65,7 @@ Track any temporary workaround added in a non-owning layer to stop active SEO da
 - **`BASE_URL` (local):** `http://localhost:3000`
 - **`BASE_URL` (staging):** `<https://staging.example.com>`
 - **`ALLOWED_HOSTS`:** `<staging.example.com!bypass>`
-- **`DENY_HOSTS` (production):** `<www.example.com>`
+- **`DENY_HOSTS` (production):** `<www.example.com>` (approved sample size for `ALLOW_PRODUCTION_SAMPLE`: `<n ≤ 10, approver>`)
 - **`CANONICAL_ORIGIN`:** `<https://www.example.com>`
 - **`BYPASS_HEADER_NAME`:** `<x-crawl-test-bypass>` (obtain `BYPASS_HEADER_VALUE` from `<team>`)
 - **`HONEYPOT_MARKER` (optional):** `<marker-string>`
