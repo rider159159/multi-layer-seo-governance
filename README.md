@@ -74,6 +74,8 @@ npx skills add rider159159/multi-layer-seo-governance
 
 > If your repository already has a project-specific SEO skill, it takes precedence—this skill fills cross-layer governance gaps without overriding local conventions.
 
+> Paths below are relative to the skill folder. If you installed it with npx for Claude Code, run `cd .claude/skills/multi-layer-seo-governance` first. In step 2, copy the template to your own repo.
+
 ### 2. Instantiate your project's ownership map
 
 Copy `references/ownership-map.template.md` into your repo (e.g., `.claude/skills/seo/ownership-map.md` or `docs/seo-ownership.md`) and fill in layer owners, locked decisions, temporary patches, and staging verification settings.

@@ -81,6 +81,8 @@ npx skills add rider159159/multi-layer-seo-governance
 
 > 若專案本身已有專屬的 SEO skill 或責任地圖，以專案規則為優先，本 skill 僅作為跨層治理補充。
 
+> 以下路徑都以 skill 資料夾為準。用 npx 裝到 Claude Code 的話，先執行 `cd .claude/skills/multi-layer-seo-governance`；第 2 步的範本請複製到自己的專案。
+
 ### 2. 建立專案責任地圖
 複製 `references/ownership-map.template.md` 到專案內（例如 `.claude/skills/seo/ownership-map.md` 或 `docs/seo-ownership.md`），填入各層歸屬、已鎖定的跨部門決策、暫時補丁與測試環境參數。
 
